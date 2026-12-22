@@ -7,7 +7,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Goes up when old and new programs no longer understand each other.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// From the display to the service.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,7 +30,6 @@ pub enum Event {
     Settings(ServiceSettings),
     Voice(VoiceState),
     Devices { microphones: Vec<String>, speakers: Vec<String> },
-    Notification { title: String, message: String },
     /// `time` is in seconds since 1970.
     Log { time: i64, level: String, text: String },
 }
@@ -56,8 +55,6 @@ pub struct ServiceSettings {
     pub name: String,
     pub port: u16,
     pub key: String,
-    pub notification_port: u16,
-    pub notification_token: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

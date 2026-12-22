@@ -135,7 +135,8 @@ impl App {
 
         on!(Backend.on_refresh() => |app, _, ()| app.refresh());
         let notify = self.handler(|app, ui, notification| app.receive(ui, notification));
-        ui.global::<Backend>().on_notify(move |title, message, source| notify(Notification::new(&title, &message, &source)));
+        ui.global::<Backend>().on_notify(move |title, message, source, tag| notify(Notification { tag: tag.into(), ..Notification::new(&title, &message, &source) }));
+        on!(Backend.on_clear_notification(tag) => |app, ui, tag: SharedString| app.change_notifications(ui, |store| store.clear_tag(&tag)));
 
         on!(Home.on_popup_opened() => |app, ui, ()| app.show_popup(ui));
         on!(Home.on_request_switch(entity, on) => |app, _, (entity, on): (SharedString, bool)| {
@@ -196,10 +197,11 @@ impl App {
             ui.global::<Alerts>().set_unread(0);
             app.save_notifications();
         });
-        on!(Alerts.on_cleared() => |app, ui, ()| {
-            app.notifications.borrow_mut().clear();
-            app.show_notifications(ui);
-            app.save_notifications();
+        on!(Alerts.on_cleared() => |app, ui, ()| app.change_notifications(ui, NotificationStore::clear));
+        on!(Alerts.on_dismissed(id) => |app, ui, id: SharedString| {
+            if let Ok(id) = id.parse() {
+                app.change_notifications(ui, |store| store.dismiss(id));
+            }
         });
         on!(Alerts.on_do_not_disturb_changed(on) => |app, _, on: bool| {
             app.settings.borrow_mut().do_not_disturb = on;
@@ -330,7 +332,6 @@ impl App {
                     voice.set_microphones(list(microphones));
                     voice.set_speakers(list(speakers));
                 }
-                Message::Event(Event::Notification { title, message }) => self.receive(ui, Notification::new(&title, &message, "home_assistant")),
                 Message::Event(Event::Log { time, level, text }) => logging::add(time, &level, &text),
             }
         }
@@ -376,9 +377,6 @@ impl App {
         voice.set_port(service.port.into());
         let words = service.wake_words.iter().map(|word| (word.phrase.as_str(), word.id.as_str())).chain([("Off", "")]);
         voice.set_wake_words(ModelRc::new(VecModel::from_iter(words.map(|(title, path)| DashboardOption { title: title.into(), path: path.into() }))));
-        let setup = ui.global::<Setup>();
-        setup.set_notify_port(service.notification_port.into());
-        setup.set_notify_token(service.notification_token.as_str().into());
     }
 
     /// Adds this display to Home Assistant, so nobody has to type the key there.
@@ -425,7 +423,11 @@ impl App {
         if !self.settings.borrow().do_not_disturb {
             self.banner(&notification.title, &notification.message);
         }
-        self.notifications.borrow_mut().push(notification);
+        self.change_notifications(ui, |store| store.push(notification));
+    }
+
+    fn change_notifications(&self, ui: &MainWindow, change: impl FnOnce(&mut NotificationStore)) {
+        change(&mut self.notifications.borrow_mut());
         self.save_notifications();
         self.show_notifications(ui);
     }
@@ -442,6 +444,7 @@ impl App {
             .items()
             .iter()
             .map(|item| NotificationRow {
+                id: item.id.to_string().into(),
                 title: if item.count > 1 { format!("{} ({})", item.title, item.count) } else { item.title.clone() }.into(),
                 message: item.message.as_str().into(),
                 age: item.age_label().into(),
@@ -652,6 +655,8 @@ impl App {
         ui.global::<Home>().set_connection_note(note.into());
         let setup = ui.global::<Setup>();
         setup.set_status(status.into());
+        let connected = model.connection == Connection::Connected;
+        setup.set_notify_action(if connected { model.notify_action.as_str() } else { "Home Assistant is not connected" }.into());
         let options: Vec<_> = model.dashboards.iter().map(|(title, path)| DashboardOption { title: title.into(), path: path.into() }).collect();
         if !setup.get_dashboards().iter().eq(options.iter().cloned()) {
             setup.set_dashboards(ModelRc::new(VecModel::from(options)));
@@ -869,7 +874,7 @@ fn start_actions(shared: Arc<Shared>) -> mpsc::Sender<Action> {
                 model.states.extend(action.before);
                 drop(model);
                 shared.refresh();
-                shared.notify("That did not work".into(), error, "rosebud");
+                shared.notify("That did not work".into(), error, "rosebud", String::new());
             }
         }
     });

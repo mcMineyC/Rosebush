@@ -1,5 +1,5 @@
 [Unit]
-Description=Rosebush: sound, voice and notifications for the display
+Description=Rosebush: sound and voice for the display
 Wants=network-online.target
 After=network-online.target sound.target
 

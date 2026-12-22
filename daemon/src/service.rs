@@ -1,7 +1,7 @@
 //! Holds the parts together and serves the displays that connect to the socket.
 use crate::settings::Settings;
 use crate::voice::{self, Satellite};
-use crate::{logging, notifications};
+use crate::logging;
 use rosebush_protocol::{Event, Request, ServiceSettings, VERSION, VoiceState, WakeWord, from_line, socket_path, to_line};
 use std::collections::VecDeque;
 use std::fs::{self, DirBuilder};
@@ -18,7 +18,6 @@ use std::time::Duration;
 /// Messages that may wait for a display before it counts as stuck and has to connect again.
 const BACKLOG: usize = 512;
 const KEPT_LINES: usize = 100;
-const KEPT_NOTIFICATIONS: usize = 100;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Connected displays, and what a new one needs to know. Nothing may log while this is locked.
@@ -28,8 +27,6 @@ struct Displays {
     connected: Vec<(usize, SyncSender<String>)>,
     voice: VoiceState,
     log: VecDeque<Event>,
-    /// Notifications that came while no display was connected.
-    missed: VecDeque<Event>,
 }
 
 impl Displays {
@@ -66,7 +63,6 @@ impl Service {
                 }
             }
         });
-        service.start_receiver();
         service.start_voice(&mut service.satellite.lock().unwrap());
         let served = service.clone();
         thread::spawn(move || {
@@ -81,29 +77,6 @@ impl Service {
             }
         });
         Ok(service)
-    }
-
-    fn start_receiver(self: &Arc<Self>) {
-        let (port, token) = {
-            let settings = self.settings.lock().unwrap();
-            (settings.notification_port, settings.notification_api_token.clone())
-        };
-        let service = self.clone();
-        match notifications::start(port, token, move |title, message| service.notify(Event::Notification { title, message })) {
-            Ok(()) => log::info!("Listening for notifications on port {port}"),
-            Err(error) => log::error!("{error}"),
-        }
-    }
-
-    fn notify(&self, notification: Event) {
-        let mut displays = self.displays.lock().unwrap();
-        displays.send(&notification);
-        if displays.connected.is_empty() {
-            displays.missed.push_back(notification);
-            if displays.missed.len() > KEPT_NOTIFICATIONS {
-                displays.missed.pop_front();
-            }
-        }
     }
 
     // Displays
@@ -124,9 +97,8 @@ impl Service {
         let settings = self.shown_settings();
         let id = {
             let mut displays = self.displays.lock().unwrap();
-            let missed = std::mem::take(&mut displays.missed);
             let first = [settings, Event::Voice(displays.voice.clone())];
-            for event in first.iter().chain(&displays.log).chain(&missed) {
+            for event in first.iter().chain(&displays.log) {
                 // The queue is empty and longer than all of this.
                 let _ = sender.try_send(to_line(event));
             }
@@ -224,8 +196,6 @@ impl Service {
             name: settings.voice.name.clone(),
             port: settings.voice.port,
             key: settings.voice.key.clone(),
-            notification_port: settings.notification_port,
-            notification_token: settings.notification_api_token.clone(),
         })
     }
 
@@ -304,17 +274,13 @@ mod tests {
     #[test]
     fn serves_displays_that_come_and_go() {
         let folder = std::env::temp_dir().join(format!("rosebush-{}", std::process::id()));
-        let mut settings = Settings { notification_port: 0, ..Default::default() };
+        let mut settings = Settings::default();
         settings.voice.enabled = false;
         settings.save(&folder).unwrap();
         let service = Service::start(&folder).unwrap();
         assert!(Service::start(&folder).is_err_and(|error| error.to_string().contains("already running")));
         assert_eq!(fs::metadata(socket_path(&folder).parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
 
-        let title = |event| if let Event::Notification { title, .. } = event { Some(title) } else { None };
-        let door = |title: &str| Event::Notification { title: title.into(), message: "Opened".into() };
-        // This one waits for the first display.
-        service.notify(door("Missed"));
         let (mut one, mut two) = (Display::connect(&folder), Display::connect(&folder));
         assert_eq!((one.settings().version, two.settings().key), (VERSION, settings.voice.key.clone()));
 
@@ -325,16 +291,11 @@ mod tests {
         stream.write_all(to_line(&Request::SetVoice(choices.clone())).as_bytes()).unwrap();
         assert_eq!(two.settings().choices, choices);
         assert_eq!(Settings::load(&folder).unwrap().voice.wake_word, "alexa");
-        service.notify(door("Front"));
-        let seen = [one.wait_for(title), two.wait_for(title)];
-        assert!(seen.iter().any(|title| title == "Missed") && seen.iter().any(|title| title == "Front"), "{seen:?}");
-
         drop((one, two));
         while !service.displays.lock().unwrap().connected.is_empty() {
             thread::sleep(Duration::from_millis(10));
         }
-        service.notify(door("Later"));
-        assert_eq!(Display::connect(&folder).wait_for(title), "Later");
+        assert_eq!(Display::connect(&folder).settings().choices, choices);
         fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -1,8 +1,7 @@
-//! Rosebush, the service behind the display (Rosebud). It owns the microphone, the speaker, the wake word,
-//! the voice satellite with its timers and media player, and the notification receiver.
+//! Rosebush, the service behind the display (Rosebud). It owns the microphone, the speaker, the wake word
+//! and the voice satellite with its timers and media player.
 //! It works without the display, which connects through a unix socket.
 mod logging;
-mod notifications;
 mod service;
 pub mod settings;
 mod voice;

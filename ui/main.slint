@@ -64,9 +64,11 @@ export component MainWindow inherits Window {
         }
         if root.page == 1: TodayPage { x: 76px; y: 92px; width: 872px; height: 428px; }
         if root.page == 2: MediaPage { x: 76px; y: 92px; width: 872px; height: 428px; }
-        if root.page == 3: HomeControlPage { x: 76px; y: 92px; width: 872px; height: 428px; }
+        // Scrolls down to the edge of the screen, or to the note about the connection.
+        if root.page == 3: HomeControlPage { x: 76px; y: 92px; width: 872px; height: Home.connection-note == "" ? 508px : 448px; }
 
-        TonalButton { x: (parent.width - self.width) / 2; y: 536px; width: 340px; height: 48px; icon: AppIcons.mic; enabled: Voice.enabled;
+        // Not over a page that is one long scrolling list. The wake word still works there.
+        if root.page != 3: TonalButton { x: (parent.width - self.width) / 2; y: 536px; width: 340px; height: 48px; icon: AppIcons.mic; enabled: Voice.enabled;
             text: !Voice.enabled ? "Voice is off" : Voice.wake-word != "" && Voice.connected && Voice.microphone-on ? "Tap to talk or say “" + Voice.wake-phrase + "”" : "Tap to talk";
             clicked => { Voice.tapped(); }
         }

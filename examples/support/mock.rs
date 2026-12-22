@@ -18,6 +18,8 @@ struct Home {
     /// Everything ever sent to subscribers; each connection remembers how far it got.
     events: Vec<Value>,
     refuse_services: bool,
+    /// Set once the display has registered as a phone app. Counts the registrations.
+    apps: usize,
     accept: bool,
     /// Goes up to drop all open connections.
     cut: usize,
@@ -66,6 +68,14 @@ impl Mock {
     pub fn change(&self, entity: &str, change: impl FnOnce(&mut Value)) {
         self.home.lock().unwrap().change(entity, change);
     }
+    /// What `notify.mobile_app_rosebush` does.
+    pub fn push(&self, data: Value) {
+        self.home.lock().unwrap().events.push(json!({"push": data}));
+    }
+    /// Like deleting the display from the phone apps. The next registration gets another webhook.
+    pub fn forget_app(&self) {
+        self.home.lock().unwrap().apps += 1;
+    }
     pub fn browser_mod(&self, message: &str) {
         self.home.lock().unwrap().events.push(json!({"command": "notification", "message": message}));
     }
@@ -99,7 +109,7 @@ impl Mock {
             let home = self.home.lock().unwrap();
             (home.events.len(), home.cut)
         };
-        let (mut states_id, mut browser_id) = (Value::Null, Value::Null);
+        let (mut states_id, mut browser_id, mut push_id) = (Value::Null, Value::Null, Value::Null);
         loop {
             let waiting = {
                 let home = self.home.lock().unwrap();
@@ -111,7 +121,10 @@ impl Mock {
                 waiting
             };
             for event in waiting {
-                let id = if event["command"].is_null() { &states_id } else { &browser_id };
+                let (id, event) = match event.get("push") {
+                    Some(push) => (&push_id, push),
+                    None => (if event["command"].is_null() { &states_id } else { &browser_id }, &event),
+                };
                 if !id.is_null() {
                     send(&mut socket, json!({"id": id, "type": "event", "event": event}))?;
                 }
@@ -146,6 +159,11 @@ impl Mock {
                     "weather": {"_": {"default": "mdi:weather-partly-cloudy"}},
                 }})),
                 "lovelace/dashboards/list" => Ok(json!([{"url_path": "energy-wall", "title": "Energy"}])),
+                "mobile_app/push_notification_channel" if message["webhook_id"] == format!("webhook-{}", self.home.lock().unwrap().apps) => {
+                    push_id = id.clone();
+                    Ok(Value::Null)
+                }
+                "mobile_app/push_notification_channel" => Err("Webhook ID not found"),
                 "browser_mod/connect" => {
                     browser_id = id.clone();
                     Ok(Value::Null)
@@ -249,6 +267,14 @@ impl Mock {
                 json!({"flow_id": "f1", "type": "create_entry", "title": "Rosebush"})
             };
             ("200 OK", "application/json", answer.to_string().into_bytes())
+        } else if path == "/api/mobile_app/registrations" {
+            let data: Value = serde_json::from_slice(&body).unwrap_or_default();
+            assert_eq!(data["app_data"]["push_websocket_channel"], true);
+            assert!(data["os_version"].is_string());
+            let mut home = self.home.lock().unwrap();
+            home.apps += 1;
+            home.calls.push(("register".into(), json!({"device_id": data["device_id"], "name": data["device_name"]})));
+            ("201 Created", "application/json", json!({"webhook_id": format!("webhook-{}", home.apps)}).to_string().into_bytes())
         } else if path == "/api/" {
             ("200 OK", "application/json", b"{}".to_vec())
         } else {

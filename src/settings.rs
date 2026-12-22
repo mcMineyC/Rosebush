@@ -12,6 +12,8 @@ pub struct Settings {
     pub home_assistant_url: String,
     pub home_assistant_token: String,
     pub dashboard_path: String,
+    /// The name of this display among Home Assistant's phone apps. Give each display its own.
+    pub device_name: String,
     pub browser_mod_enabled: bool,
     pub browser_mod_browser_id: String,
     pub log_level: String,
@@ -46,6 +48,7 @@ impl Default for Settings {
             home_assistant_url: String::new(),
             home_assistant_token: String::new(),
             dashboard_path: "lovelace".into(),
+            device_name: "Rosebush".into(),
             browser_mod_enabled: false,
             browser_mod_browser_id: "rosebush-display".into(),
             log_level: "info".into(),

@@ -1,6 +1,6 @@
 import { MaterialPalette, Icon, FilledIconButton } from "@material";
 import { SliderTile, ClimateTile, Tile, Card, Label } from "../tiles.slint";
-import { Home, Clock, Player, Agenda } from "../state.slint";
+import { Home, Clock, Player, Agenda, Planner } from "../state.slint";
 import { AppIcons } from "../icons.slint";
 import { Theme } from "../theme.slint";
 
@@ -46,7 +46,10 @@ export component ForYouPage {
 
     Card {
         x: 0; y: 0; width: 392px; height: 232px;
+        clickable: true;
         background: MaterialPalette.primary_container;
+        foreground: MaterialPalette.on_primary_container;
+        clicked => { root.open-today(); }
         Label { x: 24px; y: 20px; text: Clock.greeting + ", Jedi"; size: 18px; color: MaterialPalette.on_primary_container; }
         Label { x: 22px; y: 38px; text: Clock.time; size: 100px; weight: Theme.medium; color: MaterialPalette.on_primary_container; }
         Label { x: 24px; y: 158px; text: Clock.weekday + ", " + Clock.date; size: 20px; color: MaterialPalette.on_primary_container; }
@@ -88,7 +91,7 @@ export component ForYouPage {
         x: 408px; y: 248px; width: Home.routines.length > 0 ? 224px : 464px; height: 180px;
         clickable: true;
         background: MaterialPalette.secondary_container;
-        clicked => { root.open-today(); }
+        clicked => { Planner.opened(); Planner.open = true; }
         Label { x: 20px; y: 22px; text: "UP NEXT"; size: 14px; weight: Theme.medium; color: MaterialPalette.on_secondary_container; }
         Icon { x: parent.width - 44px; y: 20px; width: 24px; source: AppIcons.today; colorize: MaterialPalette.on_secondary_container; }
         Label { x: 20px; y: 50px; text: Agenda.next-time; size: 28px; weight: Theme.medium; color: MaterialPalette.on_secondary_container; }

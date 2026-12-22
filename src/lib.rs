@@ -1,5 +1,6 @@
 pub mod app;
 pub mod clock;
+pub mod companion;
 pub mod daemon;
 pub mod home_assistant;
 pub mod icons;

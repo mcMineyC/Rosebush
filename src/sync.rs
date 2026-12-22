@@ -1,5 +1,6 @@
 //! Keeps the model in step with Home Assistant from a background thread.
 use crate::clock;
+use crate::companion::{self, Push};
 use crate::home_assistant::{Card, Client, Error, Session, parse_badges, parse_dashboard};
 use crate::model::{Connection, IconRules, Model};
 use crate::planner::month_range;
@@ -20,6 +21,8 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(70);
 const CALENDARS_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Calendars that reload vanish for a moment, and several change at once.
 const CALENDARS_SETTLE: Duration = Duration::from_secs(2);
+/// Home Assistant may still be loading its integrations when this display connects.
+const COMPANION_RETRY: Duration = Duration::from_secs(60);
 const CLOCK_EVERY: Duration = Duration::from_secs(60 * 60);
 
 pub struct Shared {
@@ -50,8 +53,13 @@ impl Shared {
         }
     }
 
-    pub fn notify(&self, title: String, message: String, source: &'static str) {
-        let _ = self.window.upgrade_in_event_loop(move |ui| ui.global::<Backend>().invoke_notify(title.into(), message.into(), source.into()));
+    /// A notification with a tag replaces the earlier one with that tag.
+    pub fn notify(&self, title: String, message: String, source: &'static str, tag: String) {
+        let _ = self.window.upgrade_in_event_loop(move |ui| ui.global::<Backend>().invoke_notify(title.into(), message.into(), source.into(), tag.into()));
+    }
+
+    fn clear_notification(&self, tag: String) {
+        let _ = self.window.upgrade_in_event_loop(move |ui| ui.global::<Backend>().invoke_clear_notification(tag.into()));
     }
 
     fn set_connection(self: &Arc<Self>, connection: Connection) {
@@ -116,6 +124,8 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
     }
     let browser_mod = if settings.browser_mod_enabled { connect_browser_mod(&mut session, &settings.browser_mod_browser_id)? } else { None };
 
+    let mut companion = open_companion(shared, &mut session, &client, settings)?;
+
     let calendars = {
         let mut model = shared.model();
         if !shared.is_current(generation) {
@@ -133,14 +143,20 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
     refresh_calendars(shared, generation, &client, calendars);
 
     session.poll_quickly(true)?;
-    let (mut heard, mut pinged, mut calendars_at, mut clock_at) = (Instant::now(), Instant::now(), Instant::now(), Instant::now());
+    let (mut heard, mut pinged, mut calendars_at, mut clock_at, mut companion_at) = (Instant::now(), Instant::now(), Instant::now(), Instant::now(), Instant::now());
     while shared.is_current(generation) {
         if let Some(message) = session.next_message()? {
             heard = Instant::now();
             let event = &message["event"];
-            if browser_mod.is_some() && message["id"].as_u64() == browser_mod {
+            if companion.is_some() && message["type"] == "event" && message["id"].as_u64() == companion {
+                match companion::parse(event) {
+                    Some(Push::Show { title, message, tag }) => shared.notify(title, message, "home_assistant", tag),
+                    Some(Push::Clear { tag }) => shared.clear_notification(tag),
+                    None => log::info!("Ignored a command for phones"),
+                }
+            } else if browser_mod.is_some() && message["id"].as_u64() == browser_mod {
                 if let (Some("notification"), Some(text)) = (event["command"].as_str(), event["message"].as_str()) {
-                    shared.notify("Browser Mod".into(), text.to_owned(), "browser_mod");
+                    shared.notify("Browser Mod".into(), text.to_owned(), "browser_mod", String::new());
                 }
             } else if event["event_type"] == "state_changed" {
                 if apply_change(&mut shared.model(), &event["data"]) {
@@ -171,6 +187,13 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
             calendars_at = Instant::now();
             let calendars = shared.model().calendars();
             refresh_calendars(shared, generation, &client, calendars);
+        }
+        if companion.is_none() && companion_at.elapsed() > COMPANION_RETRY {
+            companion_at = Instant::now();
+            session.poll_quickly(false)?;
+            companion = open_companion(shared, &mut session, &client, settings)?;
+            session.poll_quickly(true)?;
+            shared.refresh();
         }
         if clock_at.elapsed() > CLOCK_EVERY {
             clock_at = Instant::now();
@@ -238,6 +261,23 @@ fn fetch_icons(session: &mut Session) -> Result<IconRules, String> {
         }
     };
     Ok(IconRules { by_class, by_integration, translations })
+}
+
+/// Returns the id that notifications carry.
+fn open_companion(shared: &Shared, session: &mut Session, client: &Client, settings: &Settings) -> Result<Option<u64>, String> {
+    let (channel, shown) = match companion::open_channel(session, client, &settings.device_name)? {
+        Ok(id) => (Some(id), companion::action(&settings.device_name)),
+        Err(error) => (None, error),
+    };
+    let mut model = shared.model();
+    if model.notify_action != shown {
+        match channel {
+            Some(_) => log::info!("Receiving notifications for {shown}"),
+            None => log::warn!("No notifications: {shown}"),
+        }
+        model.notify_action = shown;
+    }
+    Ok(channel)
 }
 
 /// Returns the id that Browser Mod's events carry.

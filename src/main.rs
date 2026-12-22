@@ -24,10 +24,6 @@ fn configure() -> Result<(), Box<dyn Error>> {
     Client::new(&settings.home_assistant_url, &settings.home_assistant_token)?.test_connection()?;
     settings.save()?;
     println!("Connected and saved. Restart Rosebud to use it.");
-    match rosebud::daemon::settings() {
-        Some(service) => println!("Notification port {}, token {}", service.notification_port, service.notification_token),
-        None => println!("The notification port and token are on the display, in Settings, Notifications."),
-    }
     Ok(())
 }
 

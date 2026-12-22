@@ -201,17 +201,16 @@ component NetworkSettings inherits Page {
 }
 
 component NotificationSettings inherits Page {
-    icon: AppIcons.notifications; title: "Notifications"; text: "Enter this port and token in NestHub Notify in Home Assistant";
-    end: 492px;
-    Row { y: 126px; icon: AppIcons.wifi; name: "Port"; value: Setup.notify-port; }
-    Row { y: 219px; icon: AppIcons.description; name: "Token"; value: Setup.notify-token; text-width: 470px; }
+    icon: AppIcons.notifications; title: "Notifications"; text: "Send to this display from Home Assistant with the action below";
+    end: 399px;
+    Row { y: 126px; icon: AppIcons.wifi; name: "Action"; value: Setup.notify-action; text-width: 470px; }
     SwitchRow {
-        y: 312px; icon: AppIcons.notifications; name: "Browser Mod notifications"; checked <=> Setup.browser-mod;
+        y: 219px; icon: AppIcons.notifications; name: "Browser Mod notifications"; checked <=> Setup.browser-mod;
         value: self.checked ? "On · browser ID " + Setup.browser-id : "Off";
         toggled => { Setup.changed-setting(); }
     }
     Row {
-        y: 405px; icon: AppIcons.check; name: "Test notification"; value: "Shows a banner on this screen";
+        y: 312px; icon: AppIcons.check; name: "Test notification"; value: "Shows a banner on this screen";
         TonalButton { x: 410px; width: 120px; height: 48px; text: "Send"; clicked => { Setup.send-test(); } }
     }
 }
@@ -299,7 +298,7 @@ export component SettingsPanel inherits Rectangle {
             { id: 5, icon: AppIcons.volume-up, title: "Sound", summary: "Volume, microphone & speaker", a: "media volume", b: "volume", c: "do not disturb", d: "speaker", e: "microphone" },
             { id: 3, icon: AppIcons.mic, title: "Voice", summary: !Voice.enabled ? "Off" : Voice.connected ? "Connected" : "Not connected", a: "microphone", b: "wake word", c: "assistant", d: "encryption key", e: "satellite" },
             { id: 0, icon: AppIcons.wifi, title: "Network", summary: Setup.status, a: "home assistant", b: "address", c: "token", d: "dashboard", e: "dashboard" },
-            { id: 2, icon: AppIcons.notifications, title: "Notifications", summary: "Port, token & test", a: "port", b: "token", c: "browser mod", d: "test", e: "test" },
+            { id: 2, icon: AppIcons.notifications, title: "Notifications", summary: "Action & test", a: "action", b: "home assistant", c: "browser mod", d: "test", e: "test" },
             { id: 4, icon: AppIcons.description, title: "Logs", summary: "Recent activity", a: "errors", b: "activity", c: "detailed", d: "normal", e: "normal" },
         ]: Rectangle {
             property <bool> shown: root.matches(category.title.to-lowercase(), category.a, category.b, category.c, category.d, category.e);

@@ -1,7 +1,7 @@
-//! The connection to `rosebush`, which runs the sound, the voice and the notification receiver.
+//! The connection to `rosebush`, which runs the sound and the voice.
 //! It comes back by itself when the service restarts.
 use crate::{Backend, MainWindow};
-use rosebush_protocol::{Event, Request, ServiceSettings, data_directory, from_line, socket_path, to_line};
+use rosebush_protocol::{Event, Request, data_directory, from_line, socket_path, to_line};
 use slint::ComponentHandle;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -83,7 +83,7 @@ impl Daemon {
                     }
                     Err(error) if !missing => {
                         missing = true;
-                        log::warn!("No sound, voice or notifications until rosebush runs: {error}");
+                        log::warn!("No sound or voice until rosebush runs: {error}");
                     }
                     Err(_) => {}
                 }
@@ -110,17 +110,5 @@ impl Daemon {
             let _ = stream.shutdown(Shutdown::Both);
         }
         sent
-    }
-}
-
-/// Asks a running service for its settings, for use outside the window.
-pub fn settings() -> Option<ServiceSettings> {
-    let stream = UnixStream::connect(socket_path(&data_directory())).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).ok()?;
-    match from_line(&line).ok()? {
-        Event::Settings(settings) => Some(settings),
-        _ => None,
     }
 }

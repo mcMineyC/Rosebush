@@ -113,6 +113,27 @@ impl Client {
         Ok(())
     }
 
+    /// Registers this display like a phone with Home Assistant's app. Returns the webhook id, which works like a password.
+    pub fn register_app(&self, device_id: &str, name: &str) -> Result<String, String> {
+        let app = json!({
+            "device_id": device_id, "app_id": "rosebush", "app_name": "Rosebush", "app_version": env!("CARGO_PKG_VERSION"),
+            "device_name": name, "manufacturer": "Rosebush", "model": "Smart display", "os_name": std::env::consts::OS,
+            // Home Assistant calls this optional, but fails to set up a display without it.
+            "os_version": env!("CARGO_PKG_VERSION"),
+            "supports_encryption": false, "app_data": {"push_websocket_channel": true},
+        });
+        let answer: Value = self
+            .http
+            .post(format!("{}/api/mobile_app/registrations", self.base_url))
+            .bearer_auth(&self.token)
+            .json(&app)
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::json)
+            .map_err(|error| format!("Could not register for notifications: {}", describe(error)))?;
+        answer["webhook_id"].as_str().map(str::to_owned).ok_or_else(|| "Home Assistant did not finish the registration".into())
+    }
+
     /// Adds an ESPHome device the way the dialog in Home Assistant does. Needs an administrator's token.
     pub fn add_esphome_device(&self, port: u16, key: &str) -> Result<(), String> {
         let host = self.own_address()?;

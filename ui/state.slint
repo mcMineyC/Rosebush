@@ -218,7 +218,7 @@ export global Player {
     }
 }
 
-export struct NotificationRow { title: string, message: string, age: string, unread: bool }
+export struct NotificationRow { id: string, title: string, message: string, age: string, unread: bool }
 
 export global Alerts {
     in-out property <[NotificationRow]> items;
@@ -231,6 +231,8 @@ export global Alerts {
 
     callback opened();
     callback cleared();
+    // One notification, by its id.
+    callback dismissed(string);
     callback do-not-disturb-changed(bool);
 }
 
@@ -254,8 +256,8 @@ export global Setup {
 
     in-out property <bool> browser-mod;
     in-out property <string> browser-id;
-    in-out property <string> notify-token;
-    in-out property <int> notify-port: 8124;
+    // The Home Assistant action that sends to this display, or why there is none.
+    in-out property <string> notify-action: "Home Assistant is not connected";
 
     in-out property <string> log-level: "info";
     in-out property <[string]> logs;
@@ -305,7 +307,9 @@ export global Voice {
 // Calls from the app's own threads into the window's thread.
 export global Backend {
     callback refresh();
-    callback notify(string, string, string);
+    // Title, message, source and tag.
+    callback notify(string, string, string, string);
+    callback clear-notification(string);
     // rosebush sent something.
     callback daemon-spoke();
 }

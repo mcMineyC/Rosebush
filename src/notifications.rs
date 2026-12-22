@@ -9,6 +9,9 @@ pub struct Notification {
     pub title: String,
     pub message: String,
     pub source: String,
+    /// Chosen by the sender. A newer notification with the same tag replaces this one.
+    #[serde(default)]
+    pub tag: String,
     pub received_at: u64,
     pub count: u32,
     pub read: bool,
@@ -21,6 +24,7 @@ impl Notification {
             title: title.into(),
             message: message.into(),
             source: source.into(),
+            tag: String::new(),
             received_at: now(),
             count: 1,
             read: false,
@@ -72,11 +76,25 @@ impl NotificationStore {
         self.items.clear();
     }
 
-    pub fn push(&mut self, notification: Notification) {
+    pub fn dismiss(&mut self, id: u64) {
+        self.items.retain(|item| item.id != id);
+    }
+
+    pub fn clear_tag(&mut self, tag: &str) {
+        self.items.retain(|item| tag.is_empty() || item.tag != tag);
+    }
+
+    pub fn push(&mut self, mut notification: Notification) {
+        self.clear_tag(&notification.tag);
+        // Several can arrive within one second.
+        while self.items.iter().any(|item| item.id == notification.id) {
+            notification.id += 1;
+        }
         if let Some(existing) = self.items.iter_mut().find(|item| {
             item.title == notification.title
                 && item.message == notification.message
                 && item.source == notification.source
+                && item.tag == notification.tag
                 && now().saturating_sub(item.received_at) < 300
         }) {
             existing.count += 1;
@@ -122,5 +140,22 @@ mod tests {
         store.push(Notification::new("Door", "Opened", "home_assistant"));
         assert_eq!(store.items().len(), 1);
         assert_eq!(store.items()[0].count, 2);
+    }
+
+    #[test]
+    fn tags_replace_and_dismissing_takes_only_one() {
+        let mut store = NotificationStore::default();
+        let washer = |message: &str| Notification { tag: "washer".into(), ..Notification::new("Washer", message, "home_assistant") };
+        store.push(washer("Running"));
+        store.push(Notification::new("Door", "Opened", "home_assistant"));
+        store.push(washer("Done"));
+        let messages: Vec<_> = store.items().iter().map(|item| item.message.as_str()).collect();
+        assert_eq!(messages, ["Done", "Opened"]);
+        store.dismiss(store.items()[1].id);
+        assert_eq!(store.items()[0].message, "Done");
+        store.clear_tag("");
+        assert_eq!(store.items().len(), 1);
+        store.clear_tag("washer");
+        assert!(store.items().is_empty());
     }
 }

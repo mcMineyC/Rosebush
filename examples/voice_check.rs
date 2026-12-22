@@ -89,7 +89,7 @@ fn main() {
     let data = std::env::temp_dir().join(format!("rosebush-voice-{}", std::process::id()));
     // SAFETY: no other thread runs yet.
     unsafe { std::env::set_var("XDG_DATA_HOME", &data) };
-    let mut settings = rosebush::settings::Settings { notification_port: 18125, ..Default::default() };
+    let mut settings = rosebush::settings::Settings::default();
     settings.voice.port = PORT;
     // Stay out of sight of a real Home Assistant on this network.
     settings.voice.discoverable = false;

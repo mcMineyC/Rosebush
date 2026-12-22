@@ -20,7 +20,8 @@ export component HomeControlPage {
         width: 100%;
         height: 100%;
         content-width: self.width;
-        content-height: max(self.height, root.top + Home.tiles-height);
+        // Leaves some room below the last tile.
+        content-height: max(self.height, root.top + Home.tiles-height + 24px);
 
         if Home.badges.length > 0: Flickable {
             x: 0; y: 0; width: root.width; height: 40px;

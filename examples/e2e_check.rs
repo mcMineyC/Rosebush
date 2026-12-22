@@ -15,21 +15,23 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-const NOTIFY_PORT: u16 = 18124;
-
-fn post_notification(token: &str, title: &str, message: &str) -> u16 {
-    let response = reqwest::blocking::Client::new()
-        .post(format!("http://127.0.0.1:{NOTIFY_PORT}/api/notify"))
-        .bearer_auth(token)
-        .json(&json!({"title": title, "message": message}))
-        .send();
-    response.unwrap().status().as_u16()
-}
-
 /// Whether the full-screen calendar shows this event.
 fn planned(ui: &rosebud::MainWindow, title: &str) -> bool {
     let planner = ui.global::<Planner>();
     planner.get_days().iter().any(|day| day.events.iter().any(|event| event.title == title)) || planner.get_blocks().iter().any(|block| block.event.title == title)
+}
+
+fn has(ui: &rosebud::MainWindow, message: &str) -> bool {
+    ui.global::<Alerts>().get_items().iter().any(|item| item.message == message)
+}
+
+fn drag(ui: &rosebud::MainWindow, from: (f32, f32), to: (f32, f32)) {
+    down(ui, from.0, from.1);
+    for step in 1..=5 {
+        let part = step as f32 / 5.;
+        mv(ui, from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part);
+    }
+    up(ui, to.0, to.1);
 }
 
 fn main() {
@@ -39,10 +41,9 @@ fn main() {
     let data = std::env::temp_dir().join(format!("rosebush-e2e-{}", std::process::id()));
     // SAFETY: no other thread runs yet.
     unsafe { std::env::set_var("XDG_DATA_HOME", &data) };
-    let mut settings = rosebush::settings::Settings { notification_port: NOTIFY_PORT, ..Default::default() };
+    let mut settings = rosebush::settings::Settings::default();
     settings.voice.enabled = false;
     settings.save(&data.join("rosebush")).unwrap();
-    let notify_token = settings.notification_api_token;
     Settings { browser_mod_enabled: true, ..Default::default() }.save().unwrap();
     let service = Rc::new(RefCell::new(Some(service::Service::start())));
 
@@ -69,6 +70,8 @@ fn main() {
         ]
     };
 
+    let first_registration = Rc::new(RefCell::new(serde_json::Value::Null));
+    let registered_first = first_registration.clone();
     let mut steps = vec![
         act(|ui| {
             assert_eq!(ui.global::<Home>().get_connection_note(), "Home Assistant is not set up");
@@ -99,6 +102,12 @@ fn main() {
         })),
         until("connected", |ui| ui.global::<Setup>().get_status() == "Connected"),
         act(|ui| assert_eq!(ui.global::<Setup>().get_dashboards().row_count(), 2)),
+        with!(mock, act(move |ui| {
+            let calls = mock.take_calls();
+            assert_eq!((calls.len(), calls[0].0.as_str(), &calls[0].1["name"]), (1, "register", &json!("Rosebush")));
+            assert_eq!(ui.global::<Setup>().get_notify_action(), "notify.mobile_app_rosebush");
+            *registered_first.borrow_mut() = calls[0].1.clone();
+        })),
         shot("03-connected"),
         act(|_| {
             let saved = Settings::load().unwrap();
@@ -233,7 +242,7 @@ fn main() {
     steps.push(act(|ui| tap(ui, 322., 248.)));
     steps.extend(calls(vec![("media_player.media_seek", json!({"entity_id": ["media_player.den"], "seek_position": 120.0}))]));
     steps.push(shot("09-media"));
-    let (token, token_again, crashing) = (notify_token.clone(), notify_token.clone(), service.clone());
+    let crashing = service.clone();
     steps.extend([
         // The failure banner may still cover the tabs.
         act(|ui| ui.global::<Alerts>().set_banner_title("".into())),
@@ -314,29 +323,71 @@ fn main() {
         shot("10e-calendar-day"),
         act(|ui| tap(ui, 52., 44.)),
         act(|ui| assert!(!ui.global::<Planner>().get_open() && ui.get_page() == 1, "back on Today")),
-        // Notifications from Home Assistant over HTTP and through Browser Mod.
+        // Notifications from Home Assistant through the phone app channel and Browser Mod.
         after(6000, |ui| assert_eq!(ui.global::<Alerts>().get_banner_title(), "", "the banner goes away")),
-        act(|_| assert_eq!(post_notification("nope", "Bad", "Bad"), 401)),
-        act(move |_| assert_eq!(post_notification(&token, "Front door", "Motion near the entry"), 202)),
+        with!(mock, act(move |_| {
+            mock.push(json!({"message": "command_screen_on"}));
+            mock.push(json!({"title": "Front door", "message": "Motion near the entry", "data": {"tag": "door"}}));
+        })),
         until("banner", |ui| ui.global::<Alerts>().get_banner_title() == "Front door"),
         shot("11-banner"),
         with!(mock, act(move |_| mock.browser_mod("Hello from Browser Mod"))),
         until("Browser Mod", |ui| ui.global::<Alerts>().get_banner_text() == "Hello from Browser Mod"),
         act(|ui| assert!(ui.global::<Alerts>().get_unread() >= 2)),
+        // A short swipe brings the banner back, a longer one hides it but keeps the notification.
+        act(|ui| drag(ui, (400., 50.), (460., 50.))),
+        after(300, |ui| assert_ne!(ui.global::<Alerts>().get_banner_title(), "")),
+        act(|ui| drag(ui, (400., 60.), (400., 10.))),
+        until("banner swiped away", |ui| ui.global::<Alerts>().get_banner_title() == ""),
+        act(|ui| assert!(!ui.global::<Alerts>().get_panel_open() && has(ui, "Hello from Browser Mod"))),
+        // The same tag replaces, and the sender can take it back.
+        with!(mock, act(move |_| mock.push(json!({"title": "Front door", "message": "All quiet", "data": {"tag": "door"}})))),
+        until("replaced", |ui| has(ui, "All quiet") && !has(ui, "Motion near the entry")),
+        with!(mock, act(move |_| {
+            mock.push(json!({"title": "Oven", "message": "Hot", "data": {"tag": "oven"}}));
+            mock.push(json!({"message": "clear_notification", "data": {"tag": "oven"}}));
+            mock.push(json!({"message": "Washer done"}));
+        })),
+        until("untitled", |ui| has(ui, "Washer done")),
+        act(|ui| assert!(!has(ui, "Hot") && !has(ui, "clear_notification") && !has(ui, "command_screen_on"))),
         act(|ui| ui.global::<Alerts>().set_banner_title("".into())),
         act(|ui| tap(ui, 852., 46.)),
         act(|ui| assert_eq!(ui.global::<Alerts>().get_unread(), 0, "opening marks as read")),
         shot("12-notifications"),
+        // Swiping the second row dismisses only that one. A little sideways does not.
+        act(|ui| drag(ui, (700., 300.), (640., 300.))),
+        after(400, |ui| assert!(has(ui, "Washer done") && has(ui, "All quiet") && has(ui, "Hello from Browser Mod"))),
+        act(|ui| {
+            down(ui, 600., 300.);
+            mv(ui, 640., 300.);
+            mv(ui, 720., 302.);
+        }),
+        shot("12b-swiping"),
+        act(|ui| up(ui, 760., 302.)),
+        until("swiped away", |ui| !has(ui, "All quiet")),
+        act(|ui| assert!(has(ui, "Washer done") && has(ui, "Hello from Browser Mod"))),
+        shot("12c-swiped"),
+        // A slower drag up scrolls the list and dismisses nothing.
+        act(|ui| down(ui, 700., 460.)),
+        after(150, |ui| mv(ui, 700., 440.)),
+        after(30, |ui| mv(ui, 700., 400.)),
+        after(30, |ui| mv(ui, 700., 340.)),
+        after(200, |ui| up(ui, 700., 340.)),
+        act(|ui| assert!(has(ui, "Washer done") && has(ui, "Hello from Browser Mod"))),
+        shot("12d-scrolled"),
         // Do not disturb keeps the history but shows no banner.
         act(|ui| tap(ui, 946., 128.)),
         act(|ui| assert!(ui.global::<Alerts>().get_do_not_disturb())),
-        act(move |_| assert_eq!(post_notification(&notify_token, "Quiet", "No banner"), 202)),
+        with!(mock, act(move |_| mock.push(json!({"title": "Quiet", "message": "No banner"})))),
         until("quiet notification", |ui| ui.global::<Alerts>().get_items().iter().any(|item| item.title == "Quiet")),
         act(|ui| assert_eq!(ui.global::<Alerts>().get_banner_title(), "")),
         act(|ui| tap(ui, 100., 300.)),
         act(|ui| assert!(!ui.global::<Alerts>().get_panel_open())),
         // Losing Home Assistant and getting it back, with a change in between.
-        with!(mock, act(move |_| mock.accept(false))),
+        with!(mock, act(move |_| {
+            mock.accept(false);
+            mock.forget_app();
+        })),
         until("offline", |ui| ui.global::<Home>().get_connection_note() == "Home Assistant is offline"),
         act(|ui| tap(ui, 625., 45.)),
         act(|ui| tap(ui, 824., 298.)),
@@ -351,12 +402,23 @@ fn main() {
         // The service crashes and comes back. The display stays up and connects again.
         act(move |_| drop(crashing.take())),
         act(|ui| ui.global::<Voice>().set_enabled(true)),
+        // Home control has no talk button, Today does.
+        shot("13a-no-talk-button"),
+        act(|ui| tap(ui, 310., 45.)),
         after(500, |ui| tap(ui, 512., 560.)),
         until("no service", |ui| ui.global::<Alerts>().get_banner_title() == "Sound and voice are not running"),
         shot("13b-no-service"),
+        act(|ui| ui.global::<Alerts>().set_banner_title("".into())),
+        act(|ui| tap(ui, 625., 45.)),
         act(move |_| *service.borrow_mut() = Some(service::Service::start())),
         until("connected again", |ui| !ui.global::<Voice>().get_enabled()),
-        act(move |_| assert_eq!(post_notification(&token_again, "Back", "Again"), 202)),
+        // It was forgotten meanwhile, so it registered again as the same device.
+        with!(mock, act(move |_| {
+            let registered: Vec<_> = mock.take_calls().into_iter().filter(|(name, _)| name == "register").collect();
+            assert_eq!(registered.len(), 1);
+            assert_eq!(registered[0].1["device_id"], first_registration.borrow()["device_id"]);
+            mock.push(json!({"title": "Back", "message": "Again"}));
+        })),
         until("notifications again", |ui| ui.global::<Alerts>().get_items().iter().any(|item| item.title == "Back")),
         // Display settings.
         act(|ui| tap(ui, 920., 46.)),
@@ -409,7 +471,7 @@ fn main() {
     drop(app);
 
     use std::os::unix::fs::PermissionsExt;
-    for file in ["settings.json", "daemon.json"] {
+    for file in ["settings.json", "daemon.json", "companion.json"] {
         let mode = std::fs::metadata(data.join("rosebush").join(file)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "only the owner can read the tokens in {file}");
     }

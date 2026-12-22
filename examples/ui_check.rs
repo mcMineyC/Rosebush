@@ -3,7 +3,7 @@
 #[path = "support/driver.rs"]
 mod driver;
 use driver::{act, after, down, mv, play, shot, tap, type_text, up};
-use rosebud::{Alerts, Home, Player, Routine, Setup};
+use rosebud::{Alerts, Home, Planner, Player, Routine, Setup};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -33,7 +33,11 @@ fn main() {
         shot("1c-four-routines"),
         act(|ui| show_routines(ui, &[])),
         act(|ui| tap(ui, 836., 430.)),
-        { let ran = runs.clone(); act(move |ui| { assert!(ran.take().is_empty()); assert_eq!(ui.get_page(), 1, "without routines, the next event has their place"); ui.set_page(0); }) },
+        { let ran = runs.clone(); act(move |ui| { assert!(ran.take().is_empty()); assert!(ui.global::<Planner>().get_open(), "without routines, the next event has their place"); }) },
+        act(|ui| tap(ui, 52., 44.)),
+        act(|ui| assert!(!ui.global::<Planner>().get_open() && ui.get_page() == 0, "closing the calendar leads back")),
+        act(|ui| tap(ui, 300., 200.)),
+        act(|ui| { assert_eq!(ui.get_page(), 1, "the clock leads to Today"); ui.set_page(0); }),
         shot("1d-no-routines"),
         act(|ui| tap(ui, 625., 45.)),
         act(|ui| assert_eq!(ui.get_page(), 3, "tap on the scaled Home control tab")),

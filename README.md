@@ -66,8 +66,20 @@ To use a microphone or speaker other than the default, open Settings, Sound.
 
 ## Notifications
 
-`custom_components/nesthub_notify` is an integration for Home Assistant. Copy it into Home Assistant's
-`custom_components` folder, restart, and add NestHub Notify with the port and token from Settings, Notifications.
+The display signs in to Home Assistant like a phone with the companion app, so there is nothing to install.
+Send to it with the action shown in Settings, Notifications:
+
+    action: notify.mobile_app_rosebush
+    data:
+      title: Washer
+      message: The washing is done.
+      data:
+        tag: washer   # optional: replaces the earlier notification with this tag
+
+`message: clear_notification` with a `tag` takes that notification back. Notifications only arrive while the
+display is connected. With several displays, give each its own `device_name` in `settings.json`.
+
+Swipe a notification sideways to dismiss it. Swiping the banner away keeps the notification behind the bell.
 
 ## Put it on the Pi
 
@@ -80,7 +92,7 @@ It runs full screen without a desktop and starts at boot, as the services `roseb
 
 - Enter the Home Assistant token over SSH: `rosebud configure`, then `sudo systemctl restart rosebud`
 - List sound devices: `arecord -l` and `aplay -l`
-- Ports to allow: 6053 (voice) and 8124 (notifications)
+- Port to allow: 6053 (voice)
 - Logs: `journalctl -u rosebud -u rosebush -f`
 - Get the text console back: `sudo systemctl disable --now rosebud && sudo systemctl start getty@tty1`
 - Wrong resolution: add `video=HDMI-A-1:1024x600M@60` to the single line in `/boot/firmware/cmdline.txt`, then reboot.
@@ -103,9 +115,10 @@ A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
   `~/.local/share/rosebush/run/rosebush.sock`. `src/daemon.rs` is the display's end.
 - `ui/state.slint`: all shared values. `src/app.rs` fills them in.
 - `src/home_assistant.rs`, `src/sync.rs`, `src/model.rs`: the connection to Home Assistant and what the screen shows of it.
-- `daemon/`: `rosebush`, everything with sound or a network port of its own: microphone, speaker, wake word,
-  voice satellite with timers and media player (`daemon/src/voice/`), and the notification receiver.
+- `daemon/`: `rosebush`, everything with sound: microphone, speaker, wake word, and the voice satellite
+  with timers and media player (`daemon/src/voice/`).
   It runs without the display and keeps its settings in `daemon.json` beside `settings.json`. Sounds and wake words are in `assets/voice/`, with their licences.
+- `src/companion.rs`: notifications through Home Assistant's `mobile_app` integration.
 - `ui/calendar.slint`: the calendar card.
 - `src/icons.rs`, `assets/icons/`: icon names and fonts, with the licence.
 - `ui/tiles.slint`: the full-card slider, climate and other tiles.

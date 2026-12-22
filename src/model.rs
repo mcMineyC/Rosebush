@@ -54,6 +54,8 @@ pub struct Model {
     pub dashboards: Vec<(String, String)>,
     pub events: HashMap<String, Vec<CalendarEvent>>,
     pub planner: Planner,
+    /// The action that sends notifications to this display, or why there is none.
+    pub notify_action: String,
     /// The id of the user whose token this is.
     pub user: String,
 }

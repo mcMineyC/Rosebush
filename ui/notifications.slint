@@ -4,6 +4,45 @@ import { Alerts } from "state.slint";
 import { AppIcons } from "icons.slint";
 import { Theme } from "theme.slint";
 
+// Follows a sideways finger with `shift-x`. Past a quarter of its width that runs on to the edge and
+// `dismissed` follows, otherwise it returns to zero. With `upwards`, swiping up works as well.
+component SwipeArea inherits SwipeGestureHandler {
+    in property <bool> upwards;
+    out property <length> shift-x: self.swiping ? self.across : self.out-x;
+    out property <length> shift-y: self.swiping && self.upwards ? min(self.up, 0) : self.out-y;
+    out property <float> fade: 1 - min(abs(self.shift-x / self.width), 1) * 0.8;
+    callback dismissed();
+
+    property <length> across: self.current-position.x - self.pressed-position.x;
+    property <length> up: self.current-position.y - self.pressed-position.y;
+    property <length> out-x;
+    property <length> out-y;
+    property <bool> leaving: self.out-x != 0 || self.out-y != 0;
+
+    enabled: !self.leaving;
+    handle-swipe-left: true;
+    handle-swipe-right: true;
+    handle-swipe-up: self.upwards;
+    animate shift-x, shift-y { duration: root.swiping ? 0ms : 150ms; easing: ease-out; }
+    swiped => {
+        if (abs(self.across) > self.width / 4) {
+            self.out-x = self.across > 0 ? self.width : -self.width;
+        } else if (self.upwards && self.up < -self.height / 4) {
+            self.out-y = -2 * self.height;
+        }
+    }
+    @children
+    Timer {
+        interval: 150ms;
+        running: root.leaving;
+        triggered => {
+            root.dismissed();
+            root.out-x = 0;
+            root.out-y = 0;
+        }
+    }
+}
+
 // Opened with the bell, or by tapping a banner.
 export component NotificationPanel inherits Rectangle {
     background: MaterialPalette.background_modal;
@@ -31,36 +70,62 @@ export component NotificationPanel inherits Rectangle {
         }
 
         if Alerts.items.length == 0: Label { x: 28px; y: 290px; width: 464px; horizontal-alignment: center; text: "No notifications"; size: 18px; color: MaterialPalette.on_surface_variant; }
-        ScrollView {
+        // Around the list and not in it, because a list holds touches back and would miss quick swipes.
+        swipe := SwipeArea {
+            // The notification under the finger. It stays the same one when others arrive.
+            property <string> id;
+            property <bool> found;
             x: 20px; y: 144px; width: 484px; height: 352px;
-            horizontal-scrollbar-policy: ScrollBarPolicy.always_off;
-            content-width: self.visible-width;
-            content-height: Alerts.items.length * 92px;
-            for item[i] in Alerts.items: Card {
-                x: 0; y: i * 92px; width: 474px; height: 84px;
-                background: item.unread ? MaterialPalette.secondary_container : MaterialPalette.surface_container_highest;
-                Label { x: 20px; y: 12px; width: 320px; text: item.title; size: 18px; weight: Theme.medium; }
-                Label { x: 350px; y: 14px; width: 104px; horizontal-alignment: right; text: item.age; size: 14px; color: MaterialPalette.on_surface_variant; }
-                Label { x: 20px; y: 38px; width: 434px; height: 40px; text: item.message; size: 14px; wrap: word-wrap; color: MaterialPalette.on_surface_variant; }
+            moved => {
+                if (self.swiping && !self.found) {
+                    self.found = true;
+                    self.id = "";
+                    if (self.pressed-position.y < list.content-y + list.content-height) {
+                        self.id = Alerts.items[floor((self.pressed-position.y - list.content-y) / 92px)].id;
+                    }
+                }
+            }
+            changed swiping => { if (!self.swiping) { self.found = false; } }
+            dismissed => { Alerts.dismissed(self.id); }
+            list := ScrollView {
+                width: 100%; height: 100%;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always_off;
+                content-width: self.visible-width;
+                content-height: Alerts.items.length * 92px;
+                for item[i] in Alerts.items: Card {
+                    property <bool> swiped: item.id == swipe.id;
+                    x: self.swiped ? swipe.shift-x : 0; y: i * 92px; width: 474px; height: 84px;
+                    opacity: self.swiped ? swipe.fade : 1;
+                    background: item.unread ? MaterialPalette.secondary_container : MaterialPalette.surface_container_highest;
+                    Label { x: 20px; y: 12px; width: 320px; text: item.title; size: 18px; weight: Theme.medium; }
+                    Label { x: 350px; y: 14px; width: 104px; horizontal-alignment: right; text: item.age; size: 14px; color: MaterialPalette.on_surface_variant; }
+                    Label { x: 20px; y: 38px; width: 434px; height: 40px; text: item.message; size: 14px; wrap: word-wrap; color: MaterialPalette.on_surface_variant; }
+                }
             }
         }
         if Alerts.items.length > 0: TextButton { x: 380px; y: 508px; width: 112px; height: 40px; text: "Clear all"; clicked => { Alerts.cleared(); } }
     }
 }
 
-// Slides in at the top when a notification arrives or a request fails.
-export component Banner inherits Card {
+// Slides in at the top when a notification arrives or a request fails. Swiping hides it; the panel keeps the notification.
+export component Banner inherits SwipeArea {
     width: 560px;
     height: 84px;
-    clickable: true;
-    background: MaterialPalette.inverse_surface;
-    foreground: MaterialPalette.inverse_on_surface;
-    clicked => {
-        Alerts.banner-title = "";
-        Alerts.panel-open = true;
-        Alerts.opened();
+    upwards: true;
+    dismissed => { Alerts.banner-title = ""; }
+    Card {
+        x: root.shift-x; y: root.shift-y; width: root.width; height: root.height;
+        opacity: root.fade;
+        clickable: true;
+        background: MaterialPalette.inverse_surface;
+        foreground: MaterialPalette.inverse_on_surface;
+        clicked => {
+            Alerts.banner-title = "";
+            Alerts.panel-open = true;
+            Alerts.opened();
+        }
+        Icon { x: 24px; y: 28px; width: 28px; source: AppIcons.notifications; colorize: MaterialPalette.inverse_on_surface; }
+        Label { x: 72px; y: 16px; width: 464px; text: Alerts.banner-title; size: 18px; weight: Theme.medium; color: MaterialPalette.inverse_on_surface; }
+        Label { x: 72px; y: 44px; width: 464px; text: Alerts.banner-text; size: 16px; color: MaterialPalette.inverse_on_surface; }
     }
-    Icon { x: 24px; y: 28px; width: 28px; source: AppIcons.notifications; colorize: MaterialPalette.inverse_on_surface; }
-    Label { x: 72px; y: 16px; width: 464px; text: Alerts.banner-title; size: 18px; weight: Theme.medium; color: MaterialPalette.inverse_on_surface; }
-    Label { x: 72px; y: 44px; width: 464px; text: Alerts.banner-text; size: 16px; color: MaterialPalette.inverse_on_surface; }
 }
