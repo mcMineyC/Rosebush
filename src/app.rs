@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, Global, Model as _, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -46,7 +46,8 @@ pub struct App {
     actions: mpsc::Sender<Action>,
     built_in_schemes: MaterialSchemes,
     shown_minute: RefCell<String>,
-    art: RefCell<String>,
+    /// The picture that the Media page shows or fetches.
+    art: Arc<Mutex<String>>,
     banner_timer: Timer,
     temperature_timer: Timer,
     /// The thermostat and target that `temperature_timer` will send.
@@ -59,6 +60,9 @@ pub struct App {
     service: RefCell<ServiceSettings>,
     /// What plays through Sendspin.
     playback: RefCell<PlaybackState>,
+    /// Its cover, with a name of its own for `Media.picture`.
+    cover: RefCell<Option<(String, Vec<u8>)>>,
+    covers: Cell<usize>,
     /// The colour to save as a light's new preset.
     picked: RefCell<Option<Value>>,
 }
@@ -83,7 +87,7 @@ impl App {
             tiles: Rc::default(),
             built_in_schemes: ui.global::<crate::Theme>().get_schemes(),
             shown_minute: RefCell::default(),
-            art: RefCell::default(),
+            art: Arc::default(),
             banner_timer: Timer::default(),
             temperature_timer: Timer::default(),
             new_temperature: RefCell::default(),
@@ -93,6 +97,8 @@ impl App {
             daemon: Daemon::start(ui.as_weak()),
             service: RefCell::default(),
             playback: RefCell::default(),
+            cover: RefCell::default(),
+            covers: Cell::default(),
             picked: RefCell::default(),
             settings: RefCell::new(settings),
         });
@@ -260,6 +266,9 @@ impl App {
         on!(Voice.on_tapped() => |app, _, ()| {
             app.request(&Request::Tap);
         });
+        on!(Voice.on_finished_speaking() => |app, _, ()| {
+            app.request(&Request::EndOfSpeech);
+        });
         on!(Voice.on_list_devices() => |app, _, ()| {
             app.request(&Request::ListDevices);
         });
@@ -368,6 +377,7 @@ impl App {
                 Message::Disconnected => {
                     log::warn!("Lost rosebush");
                     Self::show_conversation(ui, &VoiceState::default());
+                    self.show_cover(ui, Vec::new());
                     self.show_playback(ui, PlaybackState::default());
                     Self::show_upload(ui, "", "");
                 }
@@ -379,6 +389,7 @@ impl App {
                     self.show_service(ui);
                 }
                 Message::Event(Event::Playback(state)) => self.show_playback(ui, state),
+                Message::Event(Event::Cover { image }) => self.show_cover(ui, image),
                 Message::Event(Event::Voice(state)) => Self::show_conversation(ui, &state),
                 Message::Event(Event::Devices { microphones, speakers }) => {
                     let list = |names: Vec<String>| ModelRc::new(VecModel::from_iter(names.into_iter().map(SharedString::from)));
@@ -492,9 +503,19 @@ impl App {
         self.show_player(ui, &self.view.borrow().media);
     }
 
+    fn show_cover(&self, ui: &MainWindow, image: Vec<u8>) {
+        self.covers.set(self.covers.get() + 1);
+        *self.cover.borrow_mut() = (!image.is_empty()).then(|| (format!("sendspin cover {}", self.covers.get()), image));
+        self.show_player(ui, &self.view.borrow().media);
+    }
+
     fn sendspin_media(&self, home: &Media) -> Option<Media> {
         let service = self.service.borrow();
-        Media::from_sendspin(&self.playback.borrow(), &service.name, service.volumes.media, home, clock::now())
+        let mut media = Media::from_sendspin(&self.playback.borrow(), &service.name, service.volumes.media, home, clock::now())?;
+        if let Some((name, _)) = &*self.cover.borrow() {
+            media.picture = name.clone();
+        }
+        Some(media)
     }
 
     /// Whether the player on the screen is this display's own.
@@ -860,17 +881,6 @@ impl App {
     fn show_player(&self, ui: &MainWindow, home: &Media) {
         let player = Player::get(ui);
         let sendspin = self.sendspin_media(home);
-        let colours = sendspin.as_ref().map(|_| self.playback.borrow().colours).unwrap_or_default();
-        let tint = theme::music_colours(&colours, self.settings.borrow().dark_mode);
-        player.set_tinted(tint.is_some());
-        if let Some((background, foreground)) = tint {
-            player.set_background(background);
-            player.set_foreground(foreground);
-        }
-        let [start, middle, end] = theme::cover_colours(&colours).unwrap_or(theme::COVER);
-        player.set_cover_start(start);
-        player.set_cover_middle(middle);
-        player.set_cover_end(end);
         let media = sendspin.as_ref().unwrap_or(home);
         player.set_available(media.available);
         player.set_playing(media.playing);
@@ -994,25 +1004,30 @@ impl App {
     }
 
     fn show_art(&self, ui: &MainWindow, picture: &str) {
-        if *self.art.borrow() == picture {
+        if *self.art.lock().unwrap() == picture {
             return;
         }
-        *self.art.borrow_mut() = picture.to_owned();
+        *self.art.lock().unwrap() = picture.to_owned();
         ui.global::<Player>().set_has_art(false);
         if picture.is_empty() {
             return;
         }
-        let (settings, picture, window) = (self.settings.borrow().clone(), picture.to_owned(), self.ui.clone());
+        let (settings, picture, window, wanted) = (self.settings.borrow().clone(), picture.to_owned(), self.ui.clone(), self.art.clone());
+        let cover = self.cover.borrow().as_ref().filter(|(name, _)| *name == picture).map(|(_, image)| image.clone());
         thread::spawn(move || {
-            let decoded = Client::new(&settings.home_assistant_url, &settings.home_assistant_token)
-                .and_then(|client| client.image(&picture))
+            let decoded = cover
+                .map_or_else(|| Client::new(&settings.home_assistant_url, &settings.home_assistant_token).and_then(|client| client.image(&picture)), Ok)
                 .and_then(|bytes| image::load_from_memory(&bytes).map_err(|error| format!("Could not read album art: {error}")));
             match decoded {
                 Ok(art) => {
                     // The card is 428 pixels high; anything larger only costs memory.
-                    let art = art.thumbnail(640, 640).into_rgba8();
+                    let art = if art.width().max(art.height()) > 640 { art.thumbnail(640, 640) } else { art }.into_rgba8();
                     let pixels = SharedPixelBuffer::clone_from_slice(art.as_raw(), art.width(), art.height());
                     let _ = window.upgrade_in_event_loop(move |ui| {
+                        // A slow one must not replace the picture of the next track.
+                        if *wanted.lock().unwrap() != picture {
+                            return;
+                        }
                         ui.global::<Player>().set_art(slint::Image::from_rgba8(pixels));
                         ui.global::<Player>().set_has_art(true);
                     });

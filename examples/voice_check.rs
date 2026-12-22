@@ -21,6 +21,7 @@ use std::sync::Arc;
 const PORT: u16 = 16053;
 const LOOPBACK: &str = "BlackHole 2ch";
 const TALK: (f32, f32) = (512., 560.);
+const CLOSE: (f32, f32) = (960., 48.);
 
 /// Plays a file or speech into the loopback, as if someone spoke.
 fn speak(text: &'static str) {
@@ -59,6 +60,7 @@ fn main() {
     let mut settings = rosebush::settings::Settings::default();
     settings.voice.port = PORT;
     settings.sendspin.enabled = false;
+    settings.remote.enabled = false;
     // Stay out of sight of a real Home Assistant on this network.
     settings.voice.discoverable = false;
     // The check picks the real ones on the display.
@@ -156,11 +158,25 @@ fn main() {
         talk(),
         expect("tap", json!({"event": "start", "phrase": null})),
         phase("listening"),
-        after(500, |ui| tap(ui, 512., 480.)),
-        expect("stopped", json!({"event": "stop"})),
+        after(500, |ui| tap(ui, CLOSE.0, CLOSE.1)),
+        expect("stopped", json!({"event": "stop", "aborted": true})),
         idle(),
         send("reply Too late"),
         after(600, |ui| assert_eq!(ui.global::<Voice>().get_phase(), "", "a stopped run stays stopped")),
+        // A tap on the microphone, or anywhere else, asks for the answer now.
+        talk(),
+        expect("tap", json!({"event": "start", "phrase": null})),
+        phase("listening"),
+        // Listening shows on the screen while the sound before it still plays.
+        after(1500, |ui| tap(ui, 512., 240.)),
+        expect("the end of the recording", json!({"event": "stop", "aborted": false})),
+        phase("thinking"),
+        send("hear that is all"),
+        until("what was said", |ui| ui.global::<Voice>().get_heard() == "that is all"),
+        send("reply Right away."),
+        phase("speaking"),
+        expect("the reply ends", json!({"event": "finished", "success": true})),
+        idle(),
         // Nothing understood.
         talk(),
         expect("tap", json!({"event": "start"})),

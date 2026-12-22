@@ -100,6 +100,13 @@ mod tests {
     use super::Settings;
 
     #[test]
+    fn unknown_fractions_survive() {
+        let settings: Settings = serde_json::from_str(r#"{"voice": {"volume": 0.35}}"#).unwrap();
+        assert_eq!(settings.other["voice"]["volume"].as_f64(), Some(0.35));
+        assert!(serde_json::to_string(&settings).unwrap().contains(r#""voice":{"volume":0.35}"#));
+    }
+
+    #[test]
     fn unknown_settings_are_kept() {
         let settings: Settings = serde_json::from_str(r#"{"dark_mode": false, "voice": {"key": "k"}}"#).unwrap();
         assert_eq!(serde_json::to_value(settings).unwrap()["voice"]["key"], "k");

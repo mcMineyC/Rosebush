@@ -17,7 +17,9 @@ rodio = { version = "0.23.0", default-features = false, features = ["playback", 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The release on crates.io (0.4.0) lacks the encryption that current servers expect.
-sendspin = { git = "https://github.com/Sendspin/sendspin-rs", rev = "18dc94f908b044e17bebaf0d96bbbbf1a5b43a9b" }
+# From https://github.com/Sendspin/sendspin-rs/pull/125, which is not merged yet. Servers of the current
+# specification do not play to older versions. Go back to Sendspin/sendspin-rs once it is merged.
+sendspin = { git = "https://github.com/piffio/sendspin-rs", rev = "524d5d2877161250caf15c2140e66cc05abdb662" }
 snow = "0.10"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tiny_http = "0.12"

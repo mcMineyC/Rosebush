@@ -11,7 +11,7 @@ mod helper;
 mod service;
 use driver::{Step, act, after, play, shot, tap, to_the_end, until};
 use helper::Helper;
-use rosebud::{Alerts, Player, Setup, Sounds, Voice, settings::Settings};
+use rosebud::{Alerts, MainWindow, Player, Setup, Sounds, Voice, settings::Settings};
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 use std::cell::Cell;
@@ -20,11 +20,29 @@ use std::sync::Arc;
 
 const VOICE_PORT: u16 = 16054;
 const PORT: u16 = 18928;
+const REMOTE_PORT: u16 = 16600;
 const LOOPBACK: &str = "BlackHole 2ch";
 
 fn saved() -> rosebush::settings::Settings {
     let file = rosebush_protocol::data_directory().join("daemon.json");
     serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+}
+
+/// Sends lines to the remote control for the music, the way Home Assistant's MPD integration does, and
+/// checks that the answers contain all of this.
+fn remote(password: &str, lines: &'static [&'static str], wanted: &'static [&'static str]) -> Step {
+    let password = password.to_owned();
+    act(move |_| {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", REMOTE_PORT)).unwrap();
+        stream.write_all(format!("password \"{password}\"\n{}\nclose\n", lines.join("\n")).as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("OK MPD "), "{answer}");
+        for wanted in wanted {
+            assert!(answer.contains(wanted), "{lines:?} should answer {wanted}: {answer}");
+        }
+    })
 }
 
 /// Sends three seconds of sound to the page behind the QR code, the way a phone does.
@@ -38,6 +56,24 @@ fn upload(name: &'static str, sound: &'static str) -> Step {
         assert_eq!((answer.status().as_u16(), answer.text().unwrap().as_str()), (200, "Saved"));
         std::fs::remove_file(file).unwrap();
     })
+}
+
+/// Waits until the cover on the screen has this colour: 0 for red, 1 for green, 2 for blue.
+fn cover(what: &'static str, colour: usize) -> Step {
+    until(what, move |ui| shows_cover(ui, colour))
+}
+
+fn shows_cover(ui: &MainWindow, colour: usize) -> bool {
+    let player = ui.global::<Player>();
+    let Some(art) = player.get_art().to_rgba8().filter(|_| player.get_has_art()) else { return false };
+    let mut sums = [0_u64; 3];
+    for pixel in art.as_slice() {
+        sums[0] += u64::from(pixel.r);
+        sums[1] += u64::from(pixel.g);
+        sums[2] += u64::from(pixel.b);
+    }
+    assert_eq!((art.width(), art.height()), (512, 512));
+    (0..3).all(|other| other == colour || sums[colour] > 2 * sums[other])
 }
 
 /// Waits for a recording and checks its pitch, and how loud it is compared to the first one.
@@ -70,6 +106,7 @@ fn main() {
     let mut settings = rosebush::settings::Settings::default();
     settings.voice.port = VOICE_PORT;
     settings.sendspin.port = PORT;
+    settings.remote.port = REMOTE_PORT;
     // Stay out of sight of real servers on this network.
     (settings.voice.discoverable, settings.sendspin.discoverable) = (false, false);
     settings.voice.speaker = LOOPBACK.into();
@@ -114,6 +151,7 @@ fn main() {
     let idle = || until("idle", |ui| ui.global::<Voice>().get_phase() == "");
 
     let chime = Rc::new(Cell::new(0.));
+    let password = settings.remote.password.as_str();
     let steps = vec![
         until("the service", |ui| ui.global::<Voice>().get_port() == i32::from(VOICE_PORT)),
         act(|ui| assert!(!ui.global::<Player>().get_available(), "nothing plays yet")),
@@ -121,7 +159,7 @@ fn main() {
         until("Home Assistant", |ui| ui.global::<Voice>().get_connected()),
         send(&music, "connect"),
         expect(&music, "the player", json!({"event": "connected", "name": "Rosebush", "mac": settings.voice.mac.to_lowercase(),
-            "roles": ["color@v1", "controller@v1", "metadata@v1", "player@v1"]})),
+            "roles": ["artwork@v1", "color@v1", "controller@v1", "metadata@v1", "player@v1"]})),
         expect(&music, "its volume", json!({"event": "player", "volume": 70, "muted": false})),
         until("the server's name", |ui| ui.global::<Player>().get_server() == "Test Music"),
         // Music, on the screen, in Home Assistant and in the room.
@@ -133,9 +171,8 @@ fn main() {
             let player = ui.global::<Player>();
             assert_eq!((player.get_artist().as_str(), player.get_length(), player.get_volume()), ("Test Band · Test Album", 200., 70.));
             assert!((29. ..35.).contains(&player.get_position()), "position: {}", player.get_position());
-            assert!(player.get_tinted());
-            assert_eq!(player.get_background(), slint::Color::from_rgb_u8(20, 60, 50));
         }),
+        cover("its cover", 0),
         expect(&home, "playing in Home Assistant", json!({"event": "media", "state": 2})),
         shot("sendspin-01-playing"),
         after(1000, |_| {}),
@@ -167,9 +204,14 @@ fn main() {
         after(2500, |_| {}),
         // The next track shows when its time has come, not before.
         send(&music, "schedule Second Song"),
-        after(1200, |ui| assert_eq!(ui.global::<Player>().get_title(), "First Song", "too early")),
+        after(1200, |ui| assert_eq!((ui.global::<Player>().get_title().as_str(), shows_cover(ui, 0)), ("First Song", true), "too early")),
         title("Second Song"),
-        act(|ui| assert_eq!(ui.global::<Player>().get_background(), slint::Color::from_rgb_u8(70, 20, 60))),
+        cover("the next cover", 1),
+        shot("sendspin-06-next-cover"),
+        send(&music, "cover whole"),
+        cover("a cover in one message", 2),
+        send(&music, "cover none"),
+        until("no cover", |ui| !ui.global::<Player>().get_has_art()),
         expect(&home, "the track in Home Assistant", json!({"event": "text", "key": 2, "text": "Second Song"})),
         expect(&home, "its artist", json!({"event": "text", "key": 3, "text": "Next Band"})),
         // Volume, from all sides.
@@ -202,6 +244,18 @@ fn main() {
         expect(&music, "next", json!({"event": "command", "command": "next"})),
         act(|ui| ui.global::<Player>().invoke_request_seek(90.)),
         expect(&music, "seek", json!({"event": "command", "command": "seek", "position": 90000})),
+        // The remote control for Home Assistant's MPD integration.
+        remote("wrong", &["status"], &["ACK [3@0] {password}", "ACK [4@0] {status}"]),
+        remote(password, &["status", "currentsong"], &["state: play\n", "volume: 25\n", "duration: 200.000\n", "Title: Third Song\n", "Artist: Test Band\n", "Album: Test Album\n"]),
+        remote(password, &["next", "previous", "seekcur 45", "random 1", "status"], &["random: 1\n"]),
+        expect(&music, "next from the remote", json!({"event": "command", "command": "next"})),
+        expect(&music, "previous from the remote", json!({"event": "command", "command": "previous"})),
+        expect(&music, "seek from the remote", json!({"event": "command", "command": "seek", "position": 45000})),
+        expect(&music, "shuffle from the remote", json!({"event": "command", "command": "shuffle", "on": true})),
+        remote(password, &["repeat 1", "single 1", "status"], &["repeat: 1\n", "single: 1\n"]),
+        remote(password, &["repeat 0", "single 0", "status"], &["repeat: 0\n", "single: 0\n"]),
+        remote(password, &["setvol 35"], &[]),
+        expect(&music, "volume from the remote", json!({"event": "player", "volume": 35})),
         // Settings.
         act(|ui| tap(ui, 920., 46.)),
         act(|ui| tap(ui, 196., 244.)),
@@ -219,7 +273,7 @@ fn main() {
         // Off and on again, by touch.
         act(|ui| tap(ui, 934., SWITCH)),
         expect(&music, "gone", json!({"event": "disconnected"})),
-        until("nothing plays", |ui| !ui.global::<Player>().get_available() && !ui.global::<Player>().get_tinted()),
+        until("nothing plays", |ui| !ui.global::<Player>().get_available() && !ui.global::<Player>().get_has_art()),
         expect(&home, "idle in Home Assistant", json!({"event": "media", "state": 1})),
         act(|_| assert!(!saved().sendspin.enabled)),
         shot("sendspin-05-settings-off"),
@@ -266,6 +320,8 @@ fn main() {
         after(1500, |_| {}),
     ];
     play(&ui, steps);
+    let complaints: Vec<_> = music.seen.lock().unwrap().iter().filter(|report| report["event"] == "complaint").cloned().collect();
+    assert!(complaints.is_empty(), "{complaints:?}");
     drop(app);
     drop(service);
     std::fs::remove_dir_all(data).unwrap();

@@ -38,12 +38,23 @@ export component Slider {
             track := Rectangle {
                 x: 0;
                 height: MaterialStyleMetrics.size_16;
-                background: MaterialPalette.surface_container_highest;
                 border_radius: self.height / 2;
+                // Changed for Rosebud: the track has the same gap on both sides of the handle.
+                property <length> gap: thumb.width / 2 + MaterialStyleMetrics.size_6;
+
+                Rectangle {
+                    x: min(state_layer.x + track.gap, track.width);
+                    width: track.width - self.x;
+                    border-top-left-radius: MaterialStyleMetrics.size_1;
+                    border-bottom-left-radius: MaterialStyleMetrics.size_1;
+                    border-top-right-radius: track.border_radius;
+                    border-bottom-right-radius: track.border_radius;
+                    background: MaterialPalette.surface_container_highest;
+                }
 
                 Rectangle {
                     x: 0;
-                    width: state_layer.x - MaterialStyleMetrics.size_6;
+                    width: max(0px, state_layer.x - track.gap);
                     border-top-left-radius: track.border_radius;
                     border-bottom-left-radius: track.border_radius;
                     border-top-right-radius: MaterialStyleMetrics.size_1;

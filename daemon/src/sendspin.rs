@@ -1,17 +1,19 @@
 //! A Sendspin player: servers such as Music Assistant find this display, connect to it and play in
 //! sync with other rooms. Follows https://github.com/Sendspin/spec with the roles player, metadata,
-//! color, and controller for the buttons on the display.
+//! color, artwork, and controller for the buttons on the display.
 use crate::Service;
+use crate::artwork::{Artwork, Assembler};
 use crate::service::percent;
 use crate::settings::Settings;
 use crate::voice::{DUCKED, output_device};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
-use rosebush_protocol::{Colours, PlaybackCommand, PlaybackState};
+use rosebush_protocol::{Colours, PlaybackCommand, PlaybackState, Repeat};
 use sendspin::audio::decode::{Decoder, StreamDecoder};
-use sendspin::audio::{AppliedControls, AudioBuffer, AudioWork, CommitRejected, ControlUpdate, PlayerEvent, PlayerSession, SyncedPlayer, SyncedPlayerConfig};
+use sendspin::audio::{AppliedControls, AudioBuffer, AudioFormat, AudioWork, CommitRejected, ControlUpdate, OutputError, PlayerEvent, PlayerSession, SyncedPlayer, SyncedPlayerConfig};
 use sendspin::protocol::messages::{
-    AudioFormatSpec, ColorState, GoodbyeReason, GroupUpdate, Message, MetadataState, PlaybackState as GroupState, PlayerState, PlayerStateCommand, PlayerV1Support, ServerActivate, ServerState,
+    ArtworkChannel, ArtworkSource, ArtworkV1Support, AudioFormatSpec, ColorState, ControllerState, GoodbyeReason, GroupUpdate, ImageFormat, Message, MetadataState, PlaybackState as GroupState, PlayerState, PlayerStateCommand, PlayerV1Support, RepeatMode, ServerActivate, ServerState, StreamPlayerConfig,
 };
+use sendspin::roles::{ArtworkEvent, ArtworkOutput};
 use sendspin::sync::ClockSync;
 use sendspin::{ConnectionManager, Controller, FileStore, ManagedConnection, ProtocolClientBuilder};
 use serde::{Deserialize, Serialize};
@@ -28,6 +30,8 @@ const PATH: &str = "/sendspin";
 const RATE: u32 = 48_000;
 /// Encoded sound that may wait here. Decoded it takes a few times as much memory.
 const BUFFER_BYTES: u32 = 4 * 1024 * 1024;
+/// Of the covers, in pixels. Every server can send this size, and the screen shows them a little smaller.
+const COVER: u32 = 512;
 const LEAD: Duration = Duration::from_millis(500);
 const SPEAKER_RETRY: Duration = Duration::from_secs(5);
 /// Until the clocks agree, look often whether they do.
@@ -92,7 +96,7 @@ impl Drop for Sendspin {
 impl Sendspin {
     pub fn start(service: Arc<Service>, settings: &Settings, folder: &Path, ducked: Arc<AtomicBool>) -> Result<Self, String> {
         let (port, voice) = (settings.sendspin.port, &settings.voice);
-        let controls = AppliedControls { volume: percent(voice.media_volume), muted: false, static_delay_ms: settings.sendspin.delay };
+        let controls = AppliedControls { volume: percent(voice.media_volume), muted: false, output_delay_ms: settings.sendspin.delay };
         let format = |codec: &str| AudioFormatSpec { codec: codec.into(), channels: 2, sample_rate: RATE, bit_depth: 16 };
         let builder = ProtocolClientBuilder::builder()
             .persistence(Arc::new(FileStore::new(folder.join("sendspin"))))
@@ -107,15 +111,20 @@ impl Sendspin {
                 // One sample rate only, because the speaker would have to reopen for another.
                 supported_formats: vec![format("flac"), format("pcm")],
                 buffer_capacity: BUFFER_BYTES,
-                supported_commands: vec!["volume".into(), "mute".into()],
+                // They are part of the state now.
+                supported_commands: Vec::new(),
             })
             .initial_player_state(PlayerState {
                 volume: Some(controls.volume),
                 muted: Some(controls.muted),
-                static_delay_ms: Some(controls.static_delay_ms),
-                required_lead_time_ms: Some(LEAD.as_millis() as u32),
-                min_buffer_ms: Some(LEAD.as_millis() as u32),
-                supported_commands: Some(vec![PlayerStateCommand::SetStaticDelay]),
+                output_delay_ms: controls.output_delay_ms,
+                required_lead_time_ms: LEAD.as_millis() as u32,
+                min_buffer_ms: LEAD.as_millis() as u32,
+                supported_commands: vec![PlayerStateCommand::Volume, PlayerStateCommand::Mute, PlayerStateCommand::SetOutputDelay],
+                format: None,
+            })
+            .artwork_v1_support(ArtworkV1Support {
+                channels: vec![ArtworkChannel { source: ArtworkSource::Album, format: ImageFormat::Jpeg, media_width: COVER, media_height: COVER }],
             })
             .metadata()
             .color()
@@ -171,6 +180,7 @@ fn run(runtime: &Runtime, listener: sendspin::ProtocolListener, last_server: Opt
                     log::info!("Sendspin server {name} connected");
                     let end = player.serve(connection, &manager).await;
                     player.service.show_playback(PlaybackState::default());
+                    player.service.show_cover(&[]);
                     log::info!("Sendspin server {name} disconnected");
                     if end.is_break() {
                         break;
@@ -201,7 +211,7 @@ impl Player {
             None | Some(Command::Stop) => return ControlFlow::Break(()),
             Some(Command::Volume(volume)) => self.controls.volume = volume,
             Some(Command::Mute(muted)) => self.controls.muted = muted,
-            Some(Command::Delay(delay)) => self.controls.static_delay_ms = delay,
+            Some(Command::Delay(delay)) => self.controls.output_delay_ms = delay,
             Some(Command::Speaker(speaker)) => self.speaker = speaker,
             Some(Command::Playback(_)) => {}
         }
@@ -209,13 +219,14 @@ impl Player {
     }
 
     fn requested_controls(&self) -> ControlUpdate {
-        ControlUpdate { volume: Some(self.controls.volume), muted: Some(self.controls.muted), static_delay_ms: Some(self.controls.static_delay_ms) }
+        ControlUpdate { volume: Some(self.controls.volume), muted: Some(self.controls.muted), output_delay_ms: Some(self.controls.output_delay_ms) }
     }
 
     /// Plays for one server until it leaves, another one takes over, or this player stops (`Break`).
     async fn serve(&mut self, connection: ManagedConnection, manager: &ConnectionManager) -> ControlFlow<()> {
         let ManagedConnection { mut messages, player, artwork, visualizer, clock_sync, sender: _sender, controller, server_id, server_hello, .. } = connection;
-        drop((artwork, visualizer));
+        drop(visualizer);
+        let mut artwork = artwork.attach(NoOutput);
         let mut session: PlayerSession = player.attach_empty();
         let mut applied = session.controls();
         // They may have changed since the start, which is what a new connection begins with.
@@ -223,7 +234,7 @@ impl Player {
             log::warn!("Sendspin: {error}");
         }
         let mut track = Track::new(server_hello.name, clock_sync.clone());
-        let mut output = Output { clock: clock_sync, decoder: None, player: None, retry: None };
+        let mut output = Output { clock: clock_sync, format: None, decoder: None, player: None, retry: None };
         self.service.show_playback(track.state(self.controls.muted));
         loop {
             let wait = track.wait();
@@ -242,9 +253,10 @@ impl Player {
                     }
                     None => break,
                 },
+                Some(event) = artwork.recv() => track.handle_artwork(event),
                 Ok(()) = applied.changed() => {
                     self.controls = applied.borrow_and_update().clone();
-                    self.service.keep_player(self.controls.volume, self.controls.static_delay_ms);
+                    self.service.keep_player(self.controls.volume, self.controls.output_delay_ms);
                     track.changed = true;
                 }
                 command = self.commands.recv() => match command {
@@ -268,10 +280,26 @@ impl Player {
             }
             if track.advance() {
                 self.service.show_playback(track.state(self.controls.muted));
+                self.service.show_cover(track.cover());
             }
         }
         session.shutdown().await;
         ControlFlow::Continue(())
+    }
+}
+
+/// The library can hand finished covers to an output. They go to the displays instead.
+struct NoOutput;
+
+impl ArtworkOutput for NoOutput {
+    type Prepared = ();
+
+    fn commit(&self, _: u8, (): ()) -> Result<(), OutputError> {
+        Ok(())
+    }
+
+    fn end(&self) -> Result<(), OutputError> {
+        Ok(())
     }
 }
 
@@ -286,6 +314,10 @@ fn control(controller: &Controller, command: PlaybackCommand, seek_limit: Option
             PlaybackCommand::Next => controller.next().await,
             PlaybackCommand::Previous => controller.previous().await,
             PlaybackCommand::Seek(seconds) => controller.seek(((f64::from(seconds.max(0.)) * 1000.) as u64).min(seek_limit.unwrap_or(u64::MAX))).await,
+            PlaybackCommand::Repeat(Repeat::Off) => controller.repeat(RepeatMode::Off).await,
+            PlaybackCommand::Repeat(Repeat::One) => controller.repeat(RepeatMode::One).await,
+            PlaybackCommand::Repeat(Repeat::All) => controller.repeat(RepeatMode::All).await,
+            PlaybackCommand::Shuffle(shuffle) => controller.shuffle(shuffle).await,
         };
         if let Err(error) = result {
             log::warn!("The Sendspin server did not get {command:?}: {error}");
@@ -296,7 +328,10 @@ fn control(controller: &Controller, command: PlaybackCommand, seek_limit: Option
 /// The speaker and what decodes for it. The speaker is open only while a stream runs.
 struct Output {
     clock: Arc<parking_lot::Mutex<ClockSync>>,
-    decoder: Option<StreamDecoder>,
+    /// Of the running stream.
+    format: Option<AudioFormat>,
+    /// With the stream settings it is for.
+    decoder: Option<(StreamPlayerConfig, StreamDecoder)>,
     player: Option<SyncedPlayer>,
     /// When to try the speaker again.
     retry: Option<Instant>,
@@ -306,9 +341,11 @@ impl Output {
     fn handle(&mut self, event: PlayerEvent, session: &mut PlayerSession, settings: &Player) {
         match event {
             PlayerEvent::Start(config) => {
-                self.decoder = StreamDecoder::new(&config).map_err(|error| log::error!("Could not play this Sendspin stream: {error}")).ok();
-                let same = match (&self.decoder, &self.player) {
-                    (Some(decoder), Some(player)) => (decoder.format().sample_rate, decoder.format().channels) == (player.format().sample_rate, player.format().channels),
+                // Sound of the stream before may still arrive, so the decoder changes only with the sound.
+                let decoder = StreamDecoder::new(&config).map_err(|error| log::error!("Could not play this Sendspin stream: {error}"));
+                self.format = decoder.ok().map(|decoder| decoder.format().clone());
+                let same = match (&self.format, &self.player) {
+                    (Some(format), Some(player)) => (format.sample_rate, format.channels) == (player.format().sample_rate, player.format().channels),
                     _ => false,
                 };
                 if !same {
@@ -326,7 +363,7 @@ impl Output {
             // The library has emptied the speaker's queue already.
             PlayerEvent::Clear => {}
             PlayerEvent::End => {
-                self.decoder = None;
+                (self.format, self.decoder) = (None, None);
                 self.close(session);
             }
             PlayerEvent::OutputLost(error) => {
@@ -337,8 +374,12 @@ impl Output {
         }
     }
 
-    fn play(&self, work: AudioWork) {
-        let Some(decoder) = &self.decoder else { return };
+    fn play(&mut self, work: AudioWork) {
+        let Some(config) = work.format() else { return };
+        if self.decoder.as_ref().is_none_or(|(current, _)| current != config) {
+            self.decoder = StreamDecoder::new(config).ok().map(|decoder| (config.clone(), decoder));
+        }
+        let Some((_, decoder)) = &self.decoder else { return };
         let samples = match decoder.decode(work.data()) {
             Ok(samples) => samples,
             Err(error) => return log::warn!("Could not decode sound from the Sendspin server: {error}"),
@@ -361,7 +402,7 @@ impl Output {
     /// Opens the speaker for the running stream, if there is one.
     fn open(&mut self, session: &mut PlayerSession, settings: &Player) {
         self.close(session);
-        let Some(format) = self.decoder.as_ref().map(|decoder| decoder.format().clone()) else { return };
+        let Some(format) = self.format.clone() else { return };
         let mut duck = Duck::new(settings.ducked.clone(), format.sample_rate, format.channels.into());
         let opened = settings.service.open_speaker(|| {
             let config = SyncedPlayerConfig { device: Some(output_device(&settings.speaker)?), volume: settings.controls.volume, muted: settings.controls.muted, buffer_size: None };
@@ -452,7 +493,9 @@ struct Track {
     playing: bool,
     metadata: Scheduled<MetadataState>,
     colours: Scheduled<ColorState>,
-    seek_limit: Option<u64>,
+    cover: Scheduled<Vec<u8>>,
+    assembler: Assembler,
+    controller: Option<ControllerState>,
     changed: bool,
     /// The position was worked out without knowing the server's clock.
     guessed: bool,
@@ -460,7 +503,7 @@ struct Track {
 
 impl Track {
     fn new(server: String, clock: Arc<parking_lot::Mutex<ClockSync>>) -> Self {
-        Self { server, clock, playing: false, metadata: Scheduled::default(), colours: Scheduled::default(), seek_limit: None, changed: true, guessed: false }
+        Self { server, clock, playing: false, metadata: Scheduled::default(), colours: Scheduled::default(), cover: Scheduled::default(), assembler: Assembler::default(), controller: None, changed: true, guessed: false }
     }
 
     /// The server's time in microseconds, once the clocks agree.
@@ -470,7 +513,7 @@ impl Track {
     }
 
     fn seek_limit(&self) -> Option<u64> {
-        self.seek_limit
+        self.controller.as_ref()?.seek_max_ms
     }
 
     fn handle(&mut self, message: Message) {
@@ -485,8 +528,8 @@ impl Track {
                     let at = color.timestamp;
                     self.colours.receive(color, at, now);
                 }
-                if let Some(controller) = controller {
-                    self.seek_limit = controller.seek_max_ms;
+                if controller.is_some() {
+                    self.controller = controller;
                 }
             }
             Message::GroupUpdate(GroupUpdate { playback_state: Some(state), .. }) => self.playing = state == GroupState::Playing,
@@ -494,6 +537,32 @@ impl Track {
             _ => return,
         }
         self.changed = true;
+    }
+
+    fn handle_artwork<P: Send + 'static>(&mut self, event: ArtworkEvent<P>) {
+        match event {
+            ArtworkEvent::Start(_) => {}
+            ArtworkEvent::Data(work) => match self.assembler.receive(work.timestamp(), work.data()) {
+                Some(Artwork::Announced) => self.cover.waiting = None,
+                Some(Artwork::Image { at, image }) => {
+                    self.cover.receive(image, at, self.now());
+                    self.changed = true;
+                }
+                None => {}
+            },
+            ArtworkEvent::End => self.forget_cover(),
+        }
+    }
+
+    fn forget_cover(&mut self) {
+        self.cover = Scheduled::default();
+        self.assembler.reset();
+        self.changed = true;
+    }
+
+    /// The image to show now, or nothing.
+    fn cover(&self) -> &[u8] {
+        self.cover.current.as_deref().unwrap_or_default()
     }
 
     /// Forgets the state of roles that are no longer active.
@@ -504,15 +573,18 @@ impl Track {
         if !activation.is_active("color@v1") {
             self.colours = Scheduled::default();
         }
+        if !activation.is_active("artwork@v1") {
+            self.forget_cover();
+        }
         if !activation.is_active("controller@v1") {
-            self.seek_limit = None;
+            self.controller = None;
         }
     }
 
     /// Returns whether there is something new to show.
     fn advance(&mut self) -> bool {
         let now = self.now();
-        let due = [self.metadata.advance(now), self.colours.advance(now)].contains(&true);
+        let due = [self.metadata.advance(now), self.colours.advance(now), self.cover.advance(now)].contains(&true);
         let settled = self.guessed && now.is_some();
         std::mem::take(&mut self.changed) || due || settled
     }
@@ -522,7 +594,7 @@ impl Track {
         if self.guessed {
             return CLOCK_RETRY;
         }
-        let next = [self.metadata.waiting.as_ref().map(|(at, _)| *at), self.colours.waiting.as_ref().map(|(at, _)| *at)].into_iter().flatten().min();
+        let next = [self.metadata.waiting.as_ref().map(|(at, _)| *at), self.colours.waiting.as_ref().map(|(at, _)| *at), self.cover.waiting.as_ref().map(|(at, _)| *at)].into_iter().flatten().min();
         match (next, self.now()) {
             (Some(at), Some(now)) => Duration::from_micros((at - now).max(0) as u64).min(LONGEST_WAIT),
             (Some(_), None) => CLOCK_RETRY,
@@ -539,6 +611,7 @@ impl Track {
             state.title = metadata.title.clone().unwrap_or_default();
             state.artist = metadata.artist.clone().or_else(|| metadata.album_artist.clone()).unwrap_or_default();
             state.album = metadata.album.clone().unwrap_or_default();
+            state.artwork = metadata.artwork_url.clone().unwrap_or_default();
             if let Some(progress) = &metadata.progress {
                 state.position = progress.track_progress as f64 / 1000.;
                 state.length = progress.track_duration.max(0) as f64 / 1000.;
@@ -550,6 +623,15 @@ impl Track {
                     None => self.guessed = true,
                 }
             }
+        }
+        if let Some(controller) = &self.controller {
+            state.commands.clone_from(&controller.supported_commands);
+            state.shuffle = controller.shuffle;
+            state.repeat = match controller.repeat {
+                RepeatMode::Off => Repeat::Off,
+                RepeatMode::One => Repeat::One,
+                RepeatMode::All => Repeat::All,
+            };
         }
         if let Some(colours) = &self.colours.current {
             state.colours = Colours {
