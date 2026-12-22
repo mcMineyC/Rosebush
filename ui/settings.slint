@@ -90,7 +90,7 @@ component Page inherits ScrollView {
 
 component DisplaySettings inherits Page {
     icon: AppIcons.light-mode; title: "Display"; text: "Adjust your screen and appearance";
-    end: 585px;
+    end: 678px;
     Row {
         y: 126px;
         icon: AppIcons.light-mode; name: "Brightness level"; value: round(Home.screen-brightness) + "%";
@@ -131,6 +131,18 @@ component DisplaySettings inherits Page {
         }
     }
     SwitchRow { y: 498px; icon: AppIcons.today; name: "Start week on Monday"; checked <=> Setup.monday-first; toggled => { Setup.changed-setting(); } }
+    Row {
+        y: 591px;
+        text-width: 185px;
+        icon: AppIcons.schedule; name: "Return to For you";
+        value: Setup.return-after == 0 ? "Never" : Setup.return-after == 1 ? "After 1 minute" : "After " + Setup.return-after + " minutes";
+        for minutes[i] in [0, 1, 2, 5, 10]: Pill {
+            x: 250px + i * 56px; width: 52px;
+            text: minutes == 0 ? "Off" : minutes;
+            selected: Setup.return-after == minutes;
+            clicked => { Setup.return-after = minutes; Setup.changed-setting(); }
+        }
+    }
 }
 
 component SoundSettings inherits Page {
@@ -263,8 +275,8 @@ export component SettingsPanel inherits Rectangle {
     property <string> query: search.text.to-lowercase();
 
     // Whether what was typed starts the category's name or one of its settings.
-    pure function matches(a: string, b: string, c: string, d: string, e: string, f: string) -> bool {
-        a.starts-with(root.query) || b.starts-with(root.query) || c.starts-with(root.query) || d.starts-with(root.query) || e.starts-with(root.query) || f.starts-with(root.query)
+    pure function matches(a: string, b: string, c: string, d: string, e: string, f: string, g: string) -> bool {
+        a.starts-with(root.query) || b.starts-with(root.query) || c.starts-with(root.query) || d.starts-with(root.query) || e.starts-with(root.query) || f.starts-with(root.query) || g.starts-with(root.query)
     }
 
     background: MaterialPalette.background;
@@ -294,14 +306,14 @@ export component SettingsPanel inherits Rectangle {
         x: 24px; y: 142px; width: 344px;
         alignment: start;
         for category in [
-            { id: 1, icon: AppIcons.light-mode, title: "Display", summary: "Brightness & theme", a: "brightness", b: "dark theme", c: "color", d: "24-hour clock", e: "start week on monday" },
+            { id: 1, icon: AppIcons.light-mode, title: "Display", summary: "Brightness & theme", a: "brightness", b: "dark theme", c: "color", d: "24-hour clock", e: "start week on monday", f: "return to for you" },
             { id: 5, icon: AppIcons.volume-up, title: "Sound", summary: "Volume, microphone & speaker", a: "media volume", b: "volume", c: "do not disturb", d: "speaker", e: "microphone" },
             { id: 3, icon: AppIcons.mic, title: "Voice", summary: !Voice.enabled ? "Off" : Voice.connected ? "Connected" : "Not connected", a: "microphone", b: "wake word", c: "assistant", d: "encryption key", e: "satellite" },
             { id: 0, icon: AppIcons.wifi, title: "Network", summary: Setup.status, a: "home assistant", b: "address", c: "token", d: "dashboard", e: "dashboard" },
             { id: 2, icon: AppIcons.notifications, title: "Notifications", summary: "Action & test", a: "action", b: "home assistant", c: "browser mod", d: "test", e: "test" },
             { id: 4, icon: AppIcons.description, title: "Logs", summary: "Recent activity", a: "errors", b: "activity", c: "detailed", d: "normal", e: "normal" },
         ]: Rectangle {
-            property <bool> shown: root.matches(category.title.to-lowercase(), category.a, category.b, category.c, category.d, category.e);
+            property <bool> shown: root.matches(category.title.to-lowercase(), category.a, category.b, category.c, category.d, category.e, category.f);
             height: self.shown ? 70px : 0px;
             visible: self.shown;
             Category {

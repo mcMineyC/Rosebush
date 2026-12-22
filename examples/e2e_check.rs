@@ -6,7 +6,7 @@ mod driver;
 mod service;
 #[path = "support/mock.rs"]
 mod mock;
-use driver::{act, after, down, mv, play, shot, tap, type_text, until, up};
+use driver::{act, after, down, mv, pinch, play, shot, tap, type_text, until, up};
 use mock::{Mock, TOKEN};
 use rosebud::{Agenda, Alerts, Clock, Home, Planner, Player, Setup, Voice, settings::Settings};
 use serde_json::json;
@@ -298,6 +298,32 @@ fn main() {
         until("yesterday", |ui| planned(ui, "Dentist")),
         act(|ui| assert!(ui.global::<Planner>().get_blocks().iter().any(|block| block.event.title == "Dentist" && block.event.over))),
         shot("10c-calendar-yesterday"),
+        // Two fingers zoom, and 10 AM stays between them.
+        act(|ui| pinch(ui, 600., (188., 288.), (138., 338.))),
+        act(|ui| {
+            let hour = ui.global::<Planner>().get_hour_height();
+            assert!((100. ..=125.).contains(&hour), "twice as far apart, about twice the height: {hour}");
+        }),
+        shot("10c-calendar-zoomed-in"),
+        act(|ui| pinch(ui, 600., (100., 580.), (330., 350.))),
+        act(|ui| assert_eq!(ui.global::<Planner>().get_hour_height(), 0., "the whole day fits")),
+        shot("10c-calendar-zoomed-out"),
+        // The same for a week, on a crowded one.
+        act(|ui| {
+            let planner = ui.global::<Planner>();
+            planner.invoke_today_chosen();
+            planner.invoke_period_chosen(0);
+            planner.invoke_stepped(1);
+            let day = planner.get_days().iter().position(|day| day.number == "15").unwrap();
+            planner.invoke_day_chosen(day as i32);
+        }),
+        until("a crowded day", |ui| planned(ui, "Theatre")),
+        shot("10c-calendar-crowded-day-zoomed-out"),
+        act(|ui| ui.global::<Planner>().invoke_period_chosen(1)),
+        act(|ui| pinch(ui, 600., (190., 570.), (370., 390.))),
+        shot("10c-calendar-week-zoomed-out"),
+        // Back to the usual height for the steps that follow.
+        act(|ui| ui.global::<Planner>().set_hour_height(60.)),
         act(|ui| tap(ui, 538., 44.)),
         act(|ui| assert!(ui.global::<Planner>().get_shows_today(), "back to today")),
         act(|ui| tap(ui, 866., 44.)),
@@ -402,14 +428,13 @@ fn main() {
         // The service crashes and comes back. The display stays up and connects again.
         act(move |_| drop(crashing.take())),
         act(|ui| ui.global::<Voice>().set_enabled(true)),
-        // Home control has no talk button, Today does.
+        // Only the first page has the talk button.
         shot("13a-no-talk-button"),
-        act(|ui| tap(ui, 310., 45.)),
+        act(|ui| ui.set_page(0)),
         after(500, |ui| tap(ui, 512., 560.)),
         until("no service", |ui| ui.global::<Alerts>().get_banner_title() == "Sound and voice are not running"),
+        act(|ui| ui.set_page(3)),
         shot("13b-no-service"),
-        act(|ui| ui.global::<Alerts>().set_banner_title("".into())),
-        act(|ui| tap(ui, 625., 45.)),
         act(move |_| *service.borrow_mut() = Some(service::Service::start())),
         until("connected again", |ui| !ui.global::<Voice>().get_enabled()),
         // It was forgotten meanwhile, so it registered again as the same device.
@@ -436,9 +461,36 @@ fn main() {
         after(30, |ui| mv(ui, 640., 380.)),
         after(30, |ui| mv(ui, 640., 300.)),
         after(200, |ui| up(ui, 640., 300.)),
-        after(800, |ui| tap(ui, 934., 512.)),
-        act(|_| assert!(Settings::load().unwrap().week_starts_on_monday)),
+        after(800, |ui| tap(ui, 934., 419.)),
+        act(|ui| tap(ui, 874., 512.)),
+        act(|_| {
+            let saved = Settings::load().unwrap();
+            assert_eq!((saved.week_starts_on_monday, saved.return_after_minutes), (true, 5));
+        }),
         shot("14-display-settings"),
+        // A touch or a key starts the count again. Without one, everything closes and the first page returns.
+        act(|ui| ui.set_idle_seconds(290)),
+        act(|ui| tap(ui, 600., 60.)),
+        act(|ui| assert!(ui.get_idle_seconds() < 5, "a touch counts")),
+        act(|ui| {
+            ui.set_idle_seconds(290);
+            // The same place again.
+            tap(ui, 600., 60.);
+        }),
+        act(|ui| assert!(ui.get_idle_seconds() < 5, "so does another in the same place")),
+        act(|ui| {
+            ui.set_page(3);
+            ui.global::<Planner>().invoke_opened();
+            ui.global::<Planner>().set_open(true);
+            ui.global::<Setup>().set_return_after(0);
+            ui.set_idle_seconds(299);
+        }),
+        after(2500, |ui| assert_eq!(ui.get_page(), 3, "never")),
+        act(|ui| ui.global::<Setup>().set_return_after(5)),
+        act(|ui| ui.set_idle_seconds(298)),
+        until("the first page", |ui| ui.get_page() == 0),
+        act(|ui| assert!(!ui.global::<Setup>().get_open() && !ui.global::<Planner>().get_open(), "nothing covers it")),
+        act(|ui| ui.global::<Setup>().set_open(true)),
         // Another category and back starts at the top again.
         act(|ui| tap(ui, 196., 244.)),
         act(|ui| tap(ui, 196., 174.)),

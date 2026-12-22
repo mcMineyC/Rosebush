@@ -122,6 +122,11 @@ fn main() {
     let mut steps: Vec<Step> = vec![
         until("the service", |ui| ui.global::<Voice>().get_wake_words().row_count() > 1),
         // Before Home Assistant is there, the button explains what to do.
+        // Only the first page has the talk button.
+        act(|ui| ui.set_page(1)),
+        talk(),
+        act(|ui| assert_eq!((ui.global::<Voice>().get_note().as_str(), ui.global::<Voice>().get_phase().as_str()), ("", ""), "no talk button on Today")),
+        act(|ui| ui.set_page(0)),
         talk(),
         until("a hint", |ui| ui.global::<Voice>().get_note().contains("Add this display")),
         shot("voice-01-hint"),

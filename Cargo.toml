@@ -28,6 +28,8 @@ tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 
 [dev-dependencies]
 rosebush = { path = "daemon" }
+# Only its internal events can touch with two fingers. Has to be the version `slint` uses.
+i-slint-core = "=1.19.1"
 
 [build-dependencies]
 slint-build = "1.19"
