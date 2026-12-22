@@ -27,6 +27,7 @@ the light, thermostat, player and so on by itself; name others under `entities` 
 
 Tap "Up next" on the Today page for a full-screen calendar by month, week or day. It shows the calendars of the
 dashboard, or all of them if the dashboard has none. Tap a day to open it.
+Weeks start on Sunday unless Settings, Display says Monday.
 
 Home control shows the dashboard chosen in Settings, Network, and nothing else. Each section is one group.
 Two `custom:material-slider-card` in a section share one place. Icons come from the card, then the entity,

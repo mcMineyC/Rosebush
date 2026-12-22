@@ -291,7 +291,7 @@ impl Model {
             routines: self.routines(settings.use_24_hour_mode, now),
             badges: self.badges(settings.use_24_hour_mode, now),
             layout: self.layout(settings.use_24_hour_mode, now),
-            page: self.calendar_page(settings.use_24_hour_mode, now),
+            page: self.calendar_page(settings.use_24_hour_mode, settings.week_starts_on_monday, now),
         }
     }
 

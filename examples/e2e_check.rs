@@ -346,7 +346,25 @@ fn main() {
             assert_eq!((saved.use_24_hour_mode, saved.theme_seed.as_str(), saved.do_not_disturb), (true, "#d8a85e", true));
             assert_eq!(ui.global::<Clock>().get_time().len(), 5);
         }),
+        // The last row lies below the edge. The drag starts on a row and must not press it.
+        act(|ui| down(ui, 640., 480.)),
+        after(30, |ui| mv(ui, 640., 440.)),
+        after(30, |ui| mv(ui, 640., 380.)),
+        after(30, |ui| mv(ui, 640., 300.)),
+        after(200, |ui| up(ui, 640., 300.)),
+        after(800, |ui| tap(ui, 934., 512.)),
+        act(|_| assert!(Settings::load().unwrap().week_starts_on_monday)),
         shot("14-display-settings"),
+        // Another category and back starts at the top again.
+        act(|ui| tap(ui, 196., 244.)),
+        act(|ui| tap(ui, 196., 174.)),
+        act(|ui| {
+            let planner = ui.global::<Planner>();
+            planner.invoke_opened();
+            planner.invoke_period_chosen(0);
+            assert_eq!(planner.get_days().row_data(0).unwrap().weekday, "Mon");
+            planner.invoke_closed();
+        }),
         act(|ui| tap(ui, 934., 286.)),
         act(|ui| tap(ui, 196., 454.)),
         shot("15-notification-settings-light"),

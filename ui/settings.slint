@@ -72,7 +72,25 @@ component SwitchRow inherits Row {
     }
 }
 
-component DisplaySettings {
+// A category with its heading. All of it scrolls when it is longer than the panel.
+component Page inherits ScrollView {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> text;
+    // Where the last item ends.
+    in property <length> end;
+    horizontal-scrollbar-policy: ScrollBarPolicy.always_off;
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, root.end + 20px);
+    Icon { x: 28px; y: 28px; width: 28px; source: root.icon; colorize: MaterialPalette.on_surface; }
+    Label { x: 68px; y: 25px; size: 28px; text: root.title; }
+    Label { x: 28px; y: 76px; width: 534px; wrap: word-wrap; text: root.text; color: MaterialPalette.on_surface_variant; }
+    @children
+}
+
+component DisplaySettings inherits Page {
+    icon: AppIcons.light-mode; title: "Display"; text: "Adjust your screen and appearance";
+    end: 585px;
     Row {
         y: 126px;
         icon: AppIcons.light-mode; name: "Brightness level"; value: round(Home.screen-brightness) + "%";
@@ -112,13 +130,17 @@ component DisplaySettings {
             if self.selected: Icon { width: 24px; source: AppIcons.check; colorize: #1d1b20; }
         }
     }
+    SwitchRow { y: 498px; icon: AppIcons.today; name: "Start week on Monday"; checked <=> Setup.monday-first; toggled => { Setup.changed-setting(); } }
 }
 
-component SoundSettings {
+component SoundSettings inherits Page {
+    icon: AppIcons.volume-up; title: "Sound"; text: "Choose how this screen sounds";
+    end: root.choosing == 0 ? 492px : 150px + (root.options.length + 1) * 56px;
     // 1 while choosing a microphone, 2 for a speaker.
     property <int> choosing;
     property <[string]> options: root.choosing == 1 ? Voice.microphones : Voice.speakers;
     property <string> chosen: root.choosing == 1 ? Voice.microphone : Voice.speaker;
+    changed choosing => { root.content-y = 0; }
 
     function choose(name: string) {
         if root.choosing == 1 { Voice.microphone = name; } else { Voice.speaker = name; }
@@ -128,11 +150,8 @@ component SoundSettings {
 
     if root.choosing != 0: TonalButton { x: 442px; y: 20px; width: 120px; height: 48px; text: "Cancel"; clicked => { root.choosing = 0; } }
     if root.choosing != 0: Label { x: 28px; y: 118px; text: root.choosing == 1 ? "Microphone" : "Speaker"; weight: Theme.medium; }
-    if root.choosing != 0: ScrollView {
-        x: 28px; y: 150px; width: 542px; height: 386px;
-        horizontal-scrollbar-policy: ScrollBarPolicy.always_off;
-        content-width: self.visible-width;
-        content-height: (root.options.length + 1) * 56px;
+    if root.choosing != 0: Rectangle {
+        x: 28px; y: 150px; width: 542px; height: (root.options.length + 1) * 56px;
         Pill { x: 0; y: 0; width: 530px; text: "System default"; selected: root.chosen == ""; clicked => { root.choose(""); } }
         for name[i] in root.options: Pill {
             x: 0; y: (i + 1) * 56px; width: 530px;
@@ -165,27 +184,25 @@ component SoundSettings {
     if root.choosing == 0: SwitchRow { y: 219px; icon: AppIcons.do-not-disturb; name: "Do Not Disturb"; checked <=> Alerts.do-not-disturb; toggled(on) => { Alerts.do-not-disturb-changed(on); } }
 }
 
-component NetworkSettings {
+component NetworkSettings inherits Page {
+    icon: AppIcons.wifi; title: "Network"; text: Setup.status;
+    end: 316px + ceil(Setup.dashboards.length / 2) * 56px;
     TextField { x: 28px; y: 120px; width: 534px; height: 56px; label: "Address, for example http://homeassistant.local:8123"; text <=> Setup.url; }
     TextField { x: 28px; y: 188px; width: 534px; height: 56px; label: "Long-lived access token"; input-type: password; text <=> Setup.token; accepted => { Setup.connect(); } }
     FilledButton { x: 422px; y: 256px; width: 140px; height: 48px; text: "Connect"; clicked => { Setup.connect(); } }
     Label { x: 28px; y: 270px; text: "Dashboard"; weight: Theme.medium; }
     if Setup.dashboards.length == 0: Label { x: 28px; y: 316px; text: "Connect to see your dashboards."; size: 14px; color: MaterialPalette.on_surface_variant; }
-    ScrollView {
-        x: 28px; y: 316px; width: 542px; height: 216px;
-        horizontal-scrollbar-policy: ScrollBarPolicy.always_off;
-        content-width: self.visible-width;
-        content-height: ceil(Setup.dashboards.length / 2) * 56px;
-        for option[i] in Setup.dashboards: Pill {
-            x: mod(i, 2) * 271px; y: floor(i / 2) * 56px; width: 263px;
-            text: option.title;
-            selected: option.path == Setup.dashboard;
-            clicked => { Setup.dashboard = option.path; Setup.changed-setting(); }
-        }
+    for option[i] in Setup.dashboards: Pill {
+        x: 28px + mod(i, 2) * 271px; y: 316px + floor(i / 2) * 56px; width: 263px;
+        text: option.title;
+        selected: option.path == Setup.dashboard;
+        clicked => { Setup.dashboard = option.path; Setup.changed-setting(); }
     }
 }
 
-component NotificationSettings {
+component NotificationSettings inherits Page {
+    icon: AppIcons.notifications; title: "Notifications"; text: "Enter this port and token in NestHub Notify in Home Assistant";
+    end: 492px;
     Row { y: 126px; icon: AppIcons.wifi; name: "Port"; value: Setup.notify-port; }
     Row { y: 219px; icon: AppIcons.description; name: "Token"; value: Setup.notify-token; text-width: 470px; }
     SwitchRow {
@@ -199,7 +216,10 @@ component NotificationSettings {
     }
 }
 
-component VoiceSettings {
+component VoiceSettings inherits Page {
+    icon: AppIcons.mic; title: "Voice";
+    text: Voice.connected ? "Home Assistant uses this screen as a voice satellite" : Voice.pair-status != "" ? Voice.pair-status : "Add this screen with the button, or add the ESPHome device “" + Voice.name + "” in Home Assistant with the key below";
+    end: 546px;
     if Voice.enabled && !Voice.connected: FilledButton {
         x: 352px; y: 20px; width: 210px; height: 48px;
         text: "Add to Home Assistant"; enabled: !Voice.pairing;
@@ -222,25 +242,21 @@ component VoiceSettings {
     }
 }
 
-component LogSettings {
+component LogSettings inherits Page {
+    icon: AppIcons.description; title: "Logs"; text: "What this screen has been doing";
+    end: 180px + lines.preferred-height;
     for level[i] in [{ id: "error", name: "Errors" }, { id: "info", name: "Normal" }, { id: "verbose", name: "Detailed" }]: Pill {
         x: 28px + i * 136px; y: 116px; width: 128px;
         text: level.name;
         selected: Setup.log-level == level.id;
         clicked => { Setup.log-level = level.id; Setup.changed-setting(); }
     }
-    ScrollView {
-        x: 28px; y: 180px; width: 542px; height: 352px;
-        horizontal-scrollbar-policy: ScrollBarPolicy.always_off;
-        content-width: self.visible-width;
-        content-height: lines.preferred-height;
-        lines := VerticalLayout {
-            width: 530px;
-            spacing: 4px;
-            alignment: start;
-            // Newest first.
-            for line in Setup.logs: Label { text: line; size: 13px; wrap: word-wrap; color: MaterialPalette.on_surface_variant; }
-        }
+    lines := VerticalLayout {
+        x: 28px; y: 180px; width: 530px; height: self.preferred-height;
+        spacing: 4px;
+        alignment: start;
+        // Newest first.
+        for line in Setup.logs: Label { text: line; size: 13px; wrap: word-wrap; color: MaterialPalette.on_surface_variant; }
     }
 }
 
@@ -248,8 +264,8 @@ export component SettingsPanel inherits Rectangle {
     property <string> query: search.text.to-lowercase();
 
     // Whether what was typed starts the category's name or one of its settings.
-    pure function matches(a: string, b: string, c: string, d: string, e: string) -> bool {
-        a.starts-with(root.query) || b.starts-with(root.query) || c.starts-with(root.query) || d.starts-with(root.query) || e.starts-with(root.query)
+    pure function matches(a: string, b: string, c: string, d: string, e: string, f: string) -> bool {
+        a.starts-with(root.query) || b.starts-with(root.query) || c.starts-with(root.query) || d.starts-with(root.query) || e.starts-with(root.query) || f.starts-with(root.query)
     }
 
     background: MaterialPalette.background;
@@ -279,14 +295,14 @@ export component SettingsPanel inherits Rectangle {
         x: 24px; y: 142px; width: 344px;
         alignment: start;
         for category in [
-            { id: 1, icon: AppIcons.light-mode, title: "Display", summary: "Brightness & theme", a: "brightness", b: "dark theme", c: "color", d: "24-hour clock" },
-            { id: 5, icon: AppIcons.volume-up, title: "Sound", summary: "Volume, microphone & speaker", a: "media volume", b: "volume", c: "do not disturb", d: "speaker" },
-            { id: 3, icon: AppIcons.mic, title: "Voice", summary: !Voice.enabled ? "Off" : Voice.connected ? "Connected" : "Not connected", a: "microphone", b: "wake word", c: "assistant", d: "encryption key" },
-            { id: 0, icon: AppIcons.wifi, title: "Network", summary: Setup.status, a: "home assistant", b: "address", c: "token", d: "dashboard" },
-            { id: 2, icon: AppIcons.notifications, title: "Notifications", summary: "Port, token & test", a: "port", b: "token", c: "browser mod", d: "test" },
-            { id: 4, icon: AppIcons.description, title: "Logs", summary: "Recent activity", a: "errors", b: "activity", c: "detailed", d: "normal" },
+            { id: 1, icon: AppIcons.light-mode, title: "Display", summary: "Brightness & theme", a: "brightness", b: "dark theme", c: "color", d: "24-hour clock", e: "start week on monday" },
+            { id: 5, icon: AppIcons.volume-up, title: "Sound", summary: "Volume, microphone & speaker", a: "media volume", b: "volume", c: "do not disturb", d: "speaker", e: "microphone" },
+            { id: 3, icon: AppIcons.mic, title: "Voice", summary: !Voice.enabled ? "Off" : Voice.connected ? "Connected" : "Not connected", a: "microphone", b: "wake word", c: "assistant", d: "encryption key", e: "satellite" },
+            { id: 0, icon: AppIcons.wifi, title: "Network", summary: Setup.status, a: "home assistant", b: "address", c: "token", d: "dashboard", e: "dashboard" },
+            { id: 2, icon: AppIcons.notifications, title: "Notifications", summary: "Port, token & test", a: "port", b: "token", c: "browser mod", d: "test", e: "test" },
+            { id: 4, icon: AppIcons.description, title: "Logs", summary: "Recent activity", a: "errors", b: "activity", c: "detailed", d: "normal", e: "normal" },
         ]: Rectangle {
-            property <bool> shown: root.matches(category.title.to-lowercase(), category.a, category.b, category.c, category.d);
+            property <bool> shown: root.matches(category.title.to-lowercase(), category.a, category.b, category.c, category.d, category.e);
             height: self.shown ? 70px : 0px;
             visible: self.shown;
             Category {
@@ -303,16 +319,8 @@ export component SettingsPanel inherits Rectangle {
     Rectangle {
         x: 410px; y: 24px; width: 590px; height: 552px;
         border-radius: Theme.corner-tile;
+        clip: true;
         background: MaterialPalette.surface_container;
-        Icon {
-            x: 28px; y: 28px; width: 28px; colorize: MaterialPalette.on_surface;
-            source: Setup.section == 1 ? AppIcons.light-mode : Setup.section == 5 ? AppIcons.volume-up : Setup.section == 3 ? AppIcons.mic : Setup.section == 0 ? AppIcons.wifi : Setup.section == 2 ? AppIcons.notifications : AppIcons.description;
-        }
-        Label { x: 68px; y: 25px; size: 28px; text: Setup.section == 1 ? "Display" : Setup.section == 5 ? "Sound" : Setup.section == 3 ? "Voice" : Setup.section == 0 ? "Network" : Setup.section == 2 ? "Notifications" : "Logs"; }
-        Label {
-            x: 28px; y: 76px; width: 534px; wrap: word-wrap; color: MaterialPalette.on_surface_variant;
-            text: Setup.section == 1 ? "Adjust your screen and appearance" : Setup.section == 5 ? "Choose how this screen sounds" : Setup.section == 3 ? (Voice.connected ? "Home Assistant uses this screen as a voice satellite" : Voice.pair-status != "" ? Voice.pair-status : "Add this screen with the button, or add the ESPHome device “" + Voice.name + "” in Home Assistant with the key below") : Setup.section == 0 ? Setup.status : Setup.section == 2 ? "Enter this port and token in NestHub Notify in Home Assistant" : "What this screen has been doing";
-        }
         if Setup.section == 0: NetworkSettings { width: 100%; height: 100%; }
         if Setup.section == 1: DisplaySettings { width: 100%; height: 100%; }
         if Setup.section == 2: NotificationSettings { width: 100%; height: 100%; }

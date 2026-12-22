@@ -168,7 +168,10 @@ impl App {
         }));
         on!(Planner.on_stepped(by) => |app, _, by: i32| app.change_calendar(|planner, today| planner.step(by, today)));
         on!(Planner.on_today_chosen() => |app, _, ()| app.change_calendar(|planner, _| planner.go_to_today()));
-        on!(Planner.on_day_chosen(index) => |app, _, index: i32| app.change_calendar(|planner, today| planner.choose(index as usize, today)));
+        on!(Planner.on_day_chosen(index) => |app, _, index: i32| {
+            let monday_first = app.settings.borrow().week_starts_on_monday;
+            app.change_calendar(|planner, today| planner.choose(index as usize, today, monday_first));
+        });
 
         on!(Player.on_request_play_pause() => |app, ui, ()| {
             let playing = ui.global::<Player>().get_playing();
@@ -236,6 +239,7 @@ impl App {
         setup.set_token(settings.home_assistant_token.as_str().into());
         setup.set_dashboard(settings.dashboard_path.as_str().into());
         setup.set_use_24_hour(settings.use_24_hour_mode);
+        setup.set_monday_first(settings.week_starts_on_monday);
         setup.set_dark(settings.dark_mode);
         setup.set_seed(settings.theme_seed.as_str().into());
         setup.set_browser_mod(settings.browser_mod_enabled);
@@ -280,6 +284,7 @@ impl App {
             let mut settings = self.settings.borrow_mut();
             settings.dashboard_path = setup.get_dashboard().into();
             settings.use_24_hour_mode = setup.get_use_24_hour();
+            settings.week_starts_on_monday = setup.get_monday_first();
             settings.dark_mode = setup.get_dark();
             settings.theme_seed = setup.get_seed().into();
             settings.browser_mod_enabled = setup.get_browser_mod();

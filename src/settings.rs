@@ -16,6 +16,8 @@ pub struct Settings {
     pub browser_mod_browser_id: String,
     pub log_level: String,
     pub use_24_hour_mode: bool,
+    /// Otherwise weeks start on Sunday.
+    pub week_starts_on_monday: bool,
     pub do_not_disturb: bool,
     pub device_brightness: f32,
     pub entities: Entities,
@@ -48,6 +50,7 @@ impl Default for Settings {
             browser_mod_browser_id: "rosebush-display".into(),
             log_level: "info".into(),
             use_24_hour_mode: false,
+            week_starts_on_monday: false,
             do_not_disturb: false,
             device_brightness: 100.0,
             entities: Entities::default(),

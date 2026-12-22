@@ -91,8 +91,9 @@ pub struct Block {
     pub lanes: i32,
 }
 
-fn week_start(day: NaiveDate) -> NaiveDate {
-    day - Days::new(day.weekday().num_days_from_sunday().into())
+fn week_start(day: NaiveDate, monday_first: bool) -> NaiveDate {
+    let weekday = day.weekday();
+    day - Days::new(if monday_first { weekday.num_days_from_monday() } else { weekday.num_days_from_sunday() }.into())
 }
 
 fn month_start(day: NaiveDate) -> NaiveDate {
@@ -100,17 +101,17 @@ fn month_start(day: NaiveDate) -> NaiveDate {
 }
 
 /// The first day and the number of days of the whole weeks that cover a month.
-fn month_grid(month: NaiveDate) -> (NaiveDate, u64) {
-    let first = week_start(month);
-    let last = week_start(month + Months::new(1) - Days::new(1)) + Days::new(7);
-    (first, (last - first).num_days() as u64)
+fn month_grid(month: NaiveDate, monday_first: bool) -> (NaiveDate, u64) {
+    let first = week_start(month, monday_first);
+    let end = week_start(month + Months::new(1) - Days::new(1), monday_first) + Days::new(7);
+    (first, (end - first).num_days() as u64)
 }
 
-/// The days to ask Home Assistant for. One more on either side, because its days may
-/// start at another hour once the clocks have changed.
+/// The days to ask Home Assistant for. A week more on either side covers whole weeks, whichever
+/// day they start on, and days that start at another hour once the clocks have changed.
 pub fn month_range(month: NaiveDate) -> (NaiveDate, u64) {
-    let (first, count) = month_grid(month);
-    (first - Days::new(1), count + 2)
+    let (first, end) = (month - Days::new(7), month + Months::new(1) + Days::new(7));
+    (first, (end - first).num_days() as u64)
 }
 
 impl Planner {
@@ -148,8 +149,8 @@ impl Planner {
     }
 
     /// Shows one of the visible days by itself.
-    pub fn choose(&mut self, index: usize, today: NaiveDate) {
-        if let Some(day) = self.days(today).get(index).copied() {
+    pub fn choose(&mut self, index: usize, today: NaiveDate, monday_first: bool) {
+        if let Some(day) = self.days(today, monday_first).get(index).copied() {
             self.day = Some(day).filter(|day| *day != today);
             self.period = Period::Day;
         }
@@ -159,11 +160,11 @@ impl Planner {
         self.day.unwrap_or(today)
     }
 
-    fn days(&self, today: NaiveDate) -> Vec<NaiveDate> {
+    fn days(&self, today: NaiveDate, monday_first: bool) -> Vec<NaiveDate> {
         let day = self.day(today);
         let (first, count) = match self.period {
-            Period::Month => month_grid(month_start(day)),
-            Period::Week => (week_start(day), 7),
+            Period::Month => month_grid(month_start(day), monday_first),
+            Period::Week => (week_start(day, monday_first), 7),
             Period::Day => (day, 1),
         };
         first.iter_days().take(count as usize).collect()
@@ -197,13 +198,13 @@ impl Planner {
 }
 
 impl Model {
-    pub fn calendar_page(&self, use_24_hour: bool, now: DateTime<FixedOffset>) -> Page {
+    pub fn calendar_page(&self, use_24_hour: bool, monday_first: bool, now: DateTime<FixedOffset>) -> Page {
         let planner = &self.planner;
         if !planner.open {
             return Page::default();
         }
         let (today, period) = (now.date_naive(), planner.period);
-        let (chosen, days) = (planner.day(today), planner.days(today));
+        let (chosen, days) = (planner.day(today), planner.days(today, monday_first));
         let none = Month::default();
         let month = planner.months.get(&month_start(chosen)).unwrap_or(&none);
         let (calendars, without_duplicates) = self.calendar_order();
@@ -366,7 +367,7 @@ mod tests {
     #[test]
     fn a_month_has_whole_weeks() {
         let grid = |month| {
-            let (first, count) = month_grid(date(month));
+            let (first, count) = month_grid(date(month), false);
             (first.to_string(), count)
         };
         assert_eq!(grid("2026-12-01"), ("2026-11-29".into(), 35));
@@ -377,7 +378,7 @@ mod tests {
     #[test]
     fn a_month_shows_what_fits_and_counts_the_rest() {
         let events = (1..=5).map(|hour| timed(&format!("2026-12-24T0{hour}:00"), &format!("2026-12-24T0{hour}:30"), "Call")).collect();
-        let page = home(Period::Month, events).calendar_page(false, now());
+        let page = home(Period::Month, events).calendar_page(false, false, now());
         assert_eq!((page.title.as_str(), page.note.as_str(), page.shows_today, page.days.len()), ("December 2026", "", true, 35));
         assert!(page.days[0].outside && !page.days[2].outside && page.days[23].today && page.blocks.is_empty());
         let day = &page.days[25];
@@ -395,7 +396,7 @@ mod tests {
             timed("2026-12-20T09:00", "2026-12-21T17:00", "Trip"),
             all_day("2026-12-25", "2026-12-25", "Christmas"),
         ])
-        .calendar_page(false, now());
+        .calendar_page(false, false, now());
         assert_eq!((page.title.as_str(), page.now_column, page.now, page.all_day_rows), ("December 20 – 26", 2, 545, 1));
         let blocks: Vec<_> = page.blocks.iter().map(|block| (block.event.title.as_str(), block.column, block.start, block.length, block.lane, block.lanes)).collect();
         assert_eq!(blocks, [
@@ -415,18 +416,18 @@ mod tests {
     fn stepping_and_choosing_move_through_time() {
         let today = now().date_naive();
         let mut model = home(Period::Month, Vec::new());
-        let title = |model: &Model| model.calendar_page(false, now()).title;
+        let title = |model: &Model| model.calendar_page(false, false, now()).title;
         model.planner.step(1, today);
-        assert_eq!((title(&model).as_str(), model.calendar_page(false, now()).note.as_str()), ("January 2027", "Loading…"));
-        assert!(!model.calendar_page(false, now()).shows_today);
+        assert_eq!((title(&model).as_str(), model.calendar_page(false, false, now()).note.as_str()), ("January 2027", "Loading…"));
+        assert!(!model.calendar_page(false, false, now()).shows_today);
         assert_eq!(model.planner.month_to_fetch(today, false), Some(date("2027-01-01")));
         assert_eq!(model.planner.month_to_fetch(today, false), None, "it is on its way");
         model.planner.fetched(date("2027-01-01"), HashMap::new(), false);
-        assert_eq!(model.calendar_page(false, now()).note, "Some events could not be loaded");
+        assert_eq!(model.calendar_page(false, false, now()).note, "Some events could not be loaded");
         model.planner.step(-1, today);
         assert_eq!(model.planner.day, None, "back to today");
         // The grid starts on November 29.
-        model.planner.choose(24, today);
+        model.planner.choose(24, today, false);
         assert_eq!(title(&model), "Wednesday, December 23");
         model.planner.step(-1, today);
         assert_eq!((title(&model).as_str(), model.planner.day), ("Tuesday, December 22", None));
@@ -434,10 +435,32 @@ mod tests {
         model.planner.step(1, today);
         assert_eq!(title(&model), "Dec 27 – Jan 2, 2027");
         model.planner.close();
-        assert_eq!(model.calendar_page(false, now()), Page::default());
+        assert_eq!(model.calendar_page(false, false, now()), Page::default());
         assert_eq!(model.planner.month_to_fetch(today, true), None, "nobody is looking");
         model.planner.open();
         assert_eq!(title(&model), "December 20 – 26");
+    }
+
+    #[test]
+    fn weeks_can_start_on_monday() {
+        let today = now().date_naive();
+        let mut model = home(Period::Month, Vec::new());
+        let page = model.calendar_page(false, true, now());
+        assert_eq!((page.days.len(), page.days[0].weekday.as_str(), page.days[0].number.as_str(), page.now_column), (35, "Mon", "30", 22));
+        model.planner.set_period(Period::Week);
+        assert_eq!(model.calendar_page(false, true, now()).title, "December 21 – 27");
+        model.planner.choose(6, today, true);
+        assert_eq!(model.calendar_page(false, true, now()).title, "Sunday, December 27");
+        // A Sunday belongs to the week before it.
+        assert_eq!(week_start(date("2026-12-27"), true), date("2026-12-21"));
+        // What is fetched covers both kinds of weeks.
+        for month in (1..=12).filter_map(|month| NaiveDate::from_ymd_opt(2026, month, 1)) {
+            let (from, count) = month_range(month);
+            for monday_first in [false, true] {
+                let (first, shown) = month_grid(month, monday_first);
+                assert!(from < first && first + Days::new(shown) < from + Days::new(count));
+            }
+        }
     }
 
     #[test]

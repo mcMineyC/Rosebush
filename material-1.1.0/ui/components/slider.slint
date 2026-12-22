@@ -95,6 +95,8 @@ export component Slider {
 
                         pointer_event(event) => {
                             if event.kind == PointerEventKind.up {
+                                // Changed for Rosebud: a scrolling page holds back a quick swipe and delivers it without `moved`.
+                                root.set_value(root.length_to_value(state_layer.x + (self.mouse_x - self.pressed_x), track.width));
                                 root.released(root.value);
                             }
                         }
