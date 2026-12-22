@@ -30,6 +30,12 @@ def loudness(sound):
     return round((sum(s * s for s in samples) / max(1, len(samples))) ** 0.5)
 
 
+def speech(sound):
+    """Milliseconds from the first loud moment to the last."""
+    moments = [i for i in range(0, len(sound), 640) if loudness(sound[i : i + 640]) > 200]
+    return (moments[-1] - moments[0]) // 32 + 20 if moments else 0
+
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *_):
         pass
@@ -49,6 +55,8 @@ async def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_port}"
 
+    # The check first looks at the display without Home Assistant.
+    sys.stdin.readline()
     for name, key in (("plaintext", None), ("wrong-key", base64.b64encode(os.urandom(32)).decode())):
         client = APIClient("127.0.0.1", PORT, None, noise_psk=key)
         try:
@@ -96,7 +104,7 @@ async def main():
     while line := (await reader.readline()).decode().strip():
         command, _, argument = line.partition(" ")
         if command == "sound":
-            say("sound", bytes=len(sound), loudness=loudness(sound))
+            say("sound", bytes=len(sound), loudness=loudness(sound), speech=speech(sound))
         elif command == "record":
             asyncio.create_task(record())
         elif command == "hear":

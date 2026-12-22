@@ -296,7 +296,7 @@ mod tests {
 
     #[test]
     fn bundled_sounds_decode() {
-        for sound in [super::super::WAKE_SOUND, super::super::TAP_SOUND, super::super::TIMER_SOUND] {
+        for sound in [super::super::TAP_SOUND, super::super::TIMER_SOUND] {
             assert!(decode(sound.to_vec()).unwrap().count() > 1000);
         }
     }

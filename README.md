@@ -39,7 +39,8 @@ working Assist pipeline with speech-to-text and text-to-speech.
    an administrator.
 2. Or by hand: in Home Assistant, open Settings, Devices & services, add the discovered ESPHome device
    "Rosebush" (or ESPHome with this device's address and port 6053) and enter the key from the same page.
-3. Say the wake word or tap the talk button. Tap the card to stop.
+3. Say the wake word and go straight on with your request; no sound plays in between. Or tap the talk
+   button and speak after the sound. Tap the card to stop.
 
 Wake words are detected on the device; sound goes to Home Assistant only after one, or after a tap.
 Replies, announcements, timers, follow-up questions and a media player work too. There is no echo

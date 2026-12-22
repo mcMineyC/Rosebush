@@ -125,8 +125,8 @@ fn main() {
         talk(),
         until("a hint", |ui| ui.global::<Voice>().get_note().contains("Add this display")),
         shot("voice-01-hint"),
-        // It may already be gone once the client connects; a tap would then hit the card behind it.
-        act(|ui| if ui.global::<Voice>().get_note().contains("Add this display") { tap(ui, 512., 480.) }),
+        act(|ui| tap(ui, 512., 480.)),
+        send("connect"),
         expect("plaintext is refused", json!({"event": "refused", "client": "plaintext"})),
         expect("a wrong key is refused", json!({"event": "refused", "client": "wrong-key", "kind": "InvalidEncryptionKeyAPIError"})),
         expect("device", json!({"event": "device", "friendly": "Rosebush", "mac": mac, "features": 61, "entities": ["MediaPlayerInfo"]})),
@@ -151,17 +151,17 @@ fn main() {
         shot("voice-13-chosen"),
         act(|ui| tap(ui, 40., 39.)),
         // By wake word, with a spoken reply that asks something back.
-        after(1500, |_| speak("Okay Nabu.")),
+        // The request follows without a pause, and its first words must arrive too.
+        after(1500, |_| speak("Okay Nabu, turn on the kitchen light please.")),
         expect("wake word", json!({"event": "start", "phrase": "Okay Nabu", "volume": 1.0})),
         phase("listening"),
-        act(|_| speak("Turn on the kitchen light please.")),
         shot("voice-03-listening"),
         after(2500, |_| {}),
         send("sound"),
         {
             let client = client.clone();
             until("speech reaches Home Assistant", move |_| {
-                client.seen.lock().unwrap().iter().any(|report| report["event"] == "sound" && report["loudness"].as_i64() > Some(200) && report["bytes"].as_i64() > Some(60_000))
+                client.seen.lock().unwrap().iter().any(|report| report["event"] == "sound" && report["speech"].as_i64() > Some(1300))
             })
         },
         send("hear turn on the kitchen light"),

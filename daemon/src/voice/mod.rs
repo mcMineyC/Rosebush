@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 pub use audio::devices as sound_devices;
 pub use wake::WAKE_WORDS;
 
-const WAKE_SOUND: &[u8] = include_bytes!("../../../assets/voice/sounds/wake_word_triggered.flac");
 const TAP_SOUND: &[u8] = include_bytes!("../../../assets/voice/sounds/start_listening_button.flac");
 const TIMER_SOUND: &[u8] = include_bytes!("../../../assets/voice/sounds/timer_finished.flac");
 
@@ -444,7 +443,11 @@ impl Engine {
         self.note.clear();
         self.continue_conversation = false;
         self.phrase = phrase;
-        self.play_bundled(if phrase.is_empty() { TAP_SOUND } else { WAKE_SOUND });
+        if !phrase.is_empty() {
+            // People go on speaking right after the wake word. A sound would cover their first words.
+            return self.listen();
+        }
+        self.play_bundled(TAP_SOUND);
         self.set_phase(Phase::Starting);
         // Open it now, so that it is ready when the sound ends.
         self.microphone_retry = None;
