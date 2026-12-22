@@ -1,4 +1,4 @@
-import { MaterialPalette, Icon, TonalIconButton, StateLayerArea } from "@material";
+import { MaterialPalette, Icon, TonalIconButton, TonalButton, FilledButton, StateLayerArea } from "@material";
 import { Label } from "tiles.slint";
 import { Home } from "state.slint";
 import { AppIcons } from "icons.slint";
@@ -19,8 +19,40 @@ component Swatch inherits Rectangle {
     if root.selected: Icon { width: 28px; source: AppIcons.check; colorize: #1d1b20; }
 }
 
+// An area of colours to touch or drag over. Reports only where the finger leaves it.
+component Field inherits Rectangle {
+    // Whether it fades to white at the bottom.
+    in property <bool> fade;
+    property <float> at-x: -1;
+    property <float> at-y;
+    // From 0 to 1 each.
+    callback picked(x: float, y: float);
+    border-radius: 24px;
+    clip: true;
+    accessible-role: slider;
+    if root.fade: Rectangle { background: @linear-gradient(180deg, #ffffff00 0%, #ffffff 100%); }
+    if root.at-x >= 0: Rectangle {
+        x: root.at-x * root.width - 14px; y: root.at-y * root.height - 14px; width: 28px; height: 28px;
+        border-radius: 14px; border-width: 3px; border-color: white;
+        background: transparent;
+        Rectangle { width: 22px; height: 22px; border-radius: 11px; border-width: 1px; border-color: #1d1b20; }
+    }
+    touch := TouchArea {
+        function follow() {
+            root.at-x = clamp(self.mouse-x / self.width, 0, 1);
+            root.at-y = root.fade ? clamp(self.mouse-y / self.height, 0, 1) : 0.5;
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { self.follow(); }
+            if e.kind == PointerEventKind.up { root.picked(root.at-x, root.at-y); }
+        }
+        moved => { self.follow(); }
+    }
+}
+
 // Opened by holding a light tile.
 export component LightControls inherits Rectangle {
+    property <bool> can-pick: Home.popup-has-temperature || Home.popup-has-colour;
     background: MaterialPalette.background_modal;
     TouchArea { clicked => { Home.show-light-controls = false; } }
 
@@ -68,19 +100,47 @@ export component LightControls inherits Rectangle {
             }
         }
 
-        if Home.popup-has-temperature: Label { x: 424px; y: 108px; text: "Temperature"; size: 18px; }
-        for s[i] in [{ n: "Warm", c: #ffd861 }, { n: "Soft", c: #ffeba4 }, { n: "Cool", c: #f4f7f6 }]: Rectangle {
-            visible: Home.popup-has-temperature;
-            x: 424px + i * 128px; y: 140px; width: 112px; height: 100px;
-            Swatch { y: 0; name: s.n; background: s.c; selected: Home.popup-colour == i; clicked => { Home.set-colour(Home.popup-entity, i); } }
-            Label { y: 78px; text: s.n; size: 16px; }
+        if !Home.popup-picking && (Home.popup-presets.length > 0 || (Home.popup-can-save && root.can-pick)): Label { x: 320px; y: 108px; text: "Presets"; size: 18px; }
+        if !Home.popup-picking: Flickable {
+            x: 320px; y: 140px; width: 512px; height: 348px;
+            content-height: ceil((Home.popup-presets.length + 1) / 4) * 88px;
+            for preset[i] in Home.popup-presets: Swatch {
+                x: mod(i, 4) * 128px; y: floor(i / 4) * 88px;
+                name: "Preset " + (i + 1); background: preset; selected: Home.popup-colour == i;
+                clicked => { Home.set-colour(Home.popup-entity, i); }
+            }
+            if Home.popup-can-save && root.can-pick: Rectangle {
+                x: mod(Home.popup-presets.length, 4) * 128px; y: floor(Home.popup-presets.length / 4) * 88px;
+                width: 112px; height: 72px;
+                border-radius: Theme.corner-xl;
+                background: MaterialPalette.surface_container_highest;
+                accessible-role: button;
+                accessible-label: "New preset";
+                accessible-action-default => { Home.open-picker(); }
+                StateLayerArea { width: 100%; height: 100%; border_radius: parent.border-radius; color: MaterialPalette.on_surface; clicked => { Home.open-picker(); } }
+                Icon { width: 28px; source: AppIcons.add; colorize: MaterialPalette.on_surface; }
+            }
         }
-        if Home.popup-has-colour: Label { x: 424px; y: 268px; text: "Color"; size: 18px; }
-        for s[i] in [{ n: "Blue", c: #b8c7ff }, { n: "Lavender", c: #d5b7ff }, { n: "Rose", c: #ffb6c7 }, { n: "Mint", c: #afe0cc }, { n: "Peach", c: #ffc39f }, { n: "Yellow", c: #f9dc9b }]: Swatch {
-            visible: Home.popup-has-colour;
-            x: 424px + mod(i, 3) * 128px; y: 300px + floor(i / 3) * 88px;
-            name: s.n; background: s.c; selected: Home.popup-colour == i + 3;
-            clicked => { Home.set-colour(Home.popup-entity, i + 3); }
+
+        if Home.popup-picking: Label { x: 320px; y: 108px; text: "New preset"; size: 18px; }
+        if Home.popup-picking && Home.popup-has-colour: Field {
+            x: 320px; y: 144px; width: 496px; height: Home.popup-has-temperature ? 160px : 240px;
+            accessible-label: "Color";
+            background: @linear-gradient(90deg, #ff0000 0%, #ffff00 16.67%, #00ff00 33.33%, #00ffff 50%, #0000ff 66.67%, #ff00ff 83.33%, #ff0000 100%);
+            fade: true;
+            picked(x, y) => { Home.request-pick-colour(min(359, x * 360), 100 - y * 100); }
+        }
+        if Home.popup-picking && Home.popup-has-temperature: Field {
+            x: 320px; y: Home.popup-has-colour ? 324px : 144px; width: 496px; height: 60px;
+            accessible-label: "Temperature";
+            background: @linear-gradient(90deg, Home.popup-warmest 0%, Home.popup-middle 50%, Home.popup-coolest 100%);
+            picked(x, y) => { Home.request-pick-temperature(x); }
+        }
+        if Home.popup-picking: Rectangle {
+            x: 320px; y: 408px; width: 496px; height: 56px;
+            if Home.popup-has-pick: Rectangle { x: 0; width: 56px; height: 56px; border-radius: 28px; background: Home.popup-picked; border-width: 1px; border-color: MaterialPalette.outline_variant; }
+            TonalButton { x: 236px; y: 4px; width: 120px; height: 48px; text: "Cancel"; clicked => { Home.popup-picking = false; } }
+            FilledButton { x: 372px; y: 4px; width: 124px; height: 48px; text: "Save"; enabled: Home.popup-has-pick; clicked => { Home.save-preset(); } }
         }
     }
 }

@@ -2,9 +2,12 @@
 use super::Event;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
+use rodio::buffer::SamplesBuffer;
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use std::io::Cursor;
+use std::num::NonZero;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 pub const RATE: u32 = 16_000;
 /// 10 milliseconds, the step that wake word detection needs.
@@ -156,45 +159,59 @@ impl Resampler {
     }
 }
 
-/// Plays sounds. Voice and music are separate, so speech can lower the music.
+/// A whole song would be too much.
+const CHIME_LIMIT: Duration = Duration::from_secs(30);
+
+/// How loud music stays while someone talks with the assistant.
+pub const DUCKED: f32 = 0.15;
+
+/// The speaker whose name contains `wanted`, or the default one if empty.
+pub fn output_device(wanted: &str) -> Result<cpal::Device, String> {
+    let host = cpal::default_host();
+    if wanted.is_empty() {
+        return host.default_output_device().ok_or_else(|| "There is no speaker".into());
+    }
+    let devices = host.output_devices().map_err(|error| error.to_string())?;
+    find(devices, wanted).ok_or_else(|| format!("There is no speaker called {wanted}"))
+}
+
+/// Plays sounds. Each kind has its own volume, and speech can lower the music.
 pub struct Speaker {
     _sink: MixerDeviceSink,
     voice: Player,
     music: Player,
-    volume: f32,
+    chime: Player,
+    music_volume: f32,
     ducked: bool,
 }
 
 impl Speaker {
-    pub fn open(wanted: &str, volume: f32) -> Result<Self, String> {
+    pub fn open(wanted: &str) -> Result<Self, String> {
         let sink = if wanted.is_empty() {
             DeviceSinkBuilder::open_default_sink()
         } else {
-            let devices = cpal::default_host().output_devices().map_err(|error| error.to_string())?;
-            let device = find(devices, wanted).ok_or_else(|| format!("There is no speaker called {wanted}"))?;
-            DeviceSinkBuilder::from_device(device).and_then(DeviceSinkBuilder::open_stream)
+            DeviceSinkBuilder::from_device(output_device(wanted)?).and_then(DeviceSinkBuilder::open_stream)
         };
         let mut sink = sink.map_err(|error| format!("Could not open the speaker: {error}"))?;
         sink.log_on_drop(false);
-        let speaker = Self { voice: Player::connect_new(sink.mixer()), music: Player::connect_new(sink.mixer()), _sink: sink, volume, ducked: false };
-        speaker.apply_volume();
-        Ok(speaker)
+        let player = || Player::connect_new(sink.mixer());
+        Ok(Self { voice: player(), music: player(), chime: player(), _sink: sink, music_volume: 1., ducked: false })
     }
 
-    fn apply_volume(&self) {
-        self.voice.set_volume(self.volume);
-        self.music.set_volume(if self.ducked { self.volume * 0.15 } else { self.volume });
+    fn apply_music_volume(&self) {
+        self.music.set_volume(if self.ducked { self.music_volume * DUCKED } else { self.music_volume });
     }
 
-    pub fn set_volume(&mut self, volume: f32) {
-        self.volume = volume;
-        self.apply_volume();
+    pub fn set_volumes(&mut self, voice: f32, music: f32) {
+        self.voice.set_volume(voice);
+        self.music_volume = music;
+        self.apply_music_volume();
     }
 
     pub fn duck(&mut self, ducked: bool) {
         if self.ducked != ducked {
             self.ducked = ducked;
-            self.apply_volume();
+            self.apply_music_volume();
         }
     }
 
@@ -222,6 +239,21 @@ impl Speaker {
         self.voice.stop();
     }
 
+    /// Plays the notification sound: this file, or the built-in one.
+    pub fn play_chime(&self, file: Option<Vec<u8>>, volume: f32) -> Result<(), String> {
+        self.chime.set_volume(volume);
+        match file {
+            Some(file) => self.chime.append(decode(file)?.take_duration(CHIME_LIMIT)),
+            None => self.chime.append(built_in_chime()),
+        }
+        self.chime.play();
+        Ok(())
+    }
+
+    pub fn is_chiming(&self) -> bool {
+        !self.chime.empty()
+    }
+
     pub fn play_music(&self, data: Vec<u8>) -> Result<(), String> {
         let music = decode(data)?;
         self.music.stop();
@@ -238,6 +270,24 @@ impl Speaker {
 fn decode(data: Vec<u8>) -> Result<Decoder<Cursor<Vec<u8>>>, String> {
     let length = data.len() as u64;
     Decoder::builder().with_data(Cursor::new(data)).with_byte_len(length).build().map_err(|error| format!("Could not play this sound: {error}"))
+}
+
+/// Whether this file can be the notification sound.
+pub fn check_sound(file: Vec<u8>) -> Result<(), String> {
+    const UNREADABLE: &str = "This is not a sound that the display can play. Try MP3, M4A, WAV, FLAC or OGG.";
+    let mut sound = decode(file).map_err(|_| UNREADABLE)?;
+    sound.next().map(|_| ()).ok_or_else(|| UNREADABLE.into())
+}
+
+/// Two soft bell tones, the second one higher.
+fn built_in_chime() -> SamplesBuffer {
+    const RATE: u32 = 48_000;
+    let bell = |time: f32, frequency: f32| {
+        let wave = |multiple: f32| (std::f32::consts::TAU * frequency * multiple * time).sin();
+        if time < 0. { 0. } else { (time * 200.).min(1.) * (-5. * time).exp() * (wave(1.) + 0.25 * wave(2.)) }
+    };
+    let samples: Vec<f32> = (0..RATE * 12 / 10).map(|index| index as f32 / RATE as f32).map(|time| 0.35 * (bell(time, 659.26) + bell(time - 0.14, 987.77))).collect();
+    SamplesBuffer::new(NonZero::<u16>::MIN, NonZero::new(RATE).unwrap(), samples)
 }
 
 #[cfg(test)]
@@ -274,7 +324,7 @@ mod tests {
             let (events, received) = std::sync::mpsc::channel();
             let (done, finished) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let speaker = Speaker::open("BlackHole 2ch", 0.1).unwrap();
+                let speaker = Speaker::open("BlackHole 2ch").unwrap();
                 let _microphone = Microphone::open("BlackHole 2ch", events).unwrap();
                 speaker.say(super::super::TAP_SOUND.to_vec()).unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(60));
@@ -298,6 +348,10 @@ mod tests {
     fn bundled_sounds_decode() {
         for sound in [super::super::TAP_SOUND, super::super::TIMER_SOUND] {
             assert!(decode(sound.to_vec()).unwrap().count() > 1000);
+            assert_eq!(check_sound(sound.to_vec()), Ok(()));
         }
+        assert!(check_sound(b"<html>".to_vec()).is_err() && check_sound(Vec::new()).is_err());
+        let loudest = built_in_chime().fold(0f32, |loudest, sample| loudest.max(sample.abs()));
+        assert!((0.3..0.95).contains(&loudest), "{loudest}");
     }
 }

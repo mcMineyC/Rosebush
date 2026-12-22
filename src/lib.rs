@@ -8,6 +8,7 @@ pub mod logging;
 pub mod model;
 pub mod notifications;
 pub mod planner;
+pub mod presets;
 pub mod settings;
 pub mod sync;
 pub mod theme;

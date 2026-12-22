@@ -8,23 +8,25 @@ mod wake;
 
 use crate::Service;
 use api::{Connection, kind};
-use audio::{Block, Microphone, Speaker};
+use audio::{Block, Microphone};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use proto::{Message, Writer};
-use rosebush_protocol::{VoiceChoices, VoicePhase, VoiceState};
+use rosebush_protocol::{PlaybackCommand, PlaybackState, VoiceChoices, VoicePhase, VoiceState};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-pub use audio::devices as sound_devices;
+pub use audio::{DUCKED, Speaker, check_sound, devices as sound_devices, output_device};
 pub use wake::WAKE_WORDS;
 
 const TAP_SOUND: &[u8] = include_bytes!("../../../assets/voice/sounds/start_listening_button.flac");
 const TIMER_SOUND: &[u8] = include_bytes!("../../../assets/voice/sounds/timer_finished.flac");
 
 const MEDIA_PLAYER_KEY: u32 = 1;
+/// Text sensors that tell Home Assistant what plays through Sendspin: key, id and name.
+const TRACK_SENSORS: [(u32, &str, &str); 3] = [(2, "media_title", "Media title"), (3, "media_artist", "Media artist"), (4, "media_album", "Media album")];
 const TICK: Duration = Duration::from_millis(50);
 /// Let the end of a reply fade before listening again.
 const FOLLOW_UP_DELAY: Duration = Duration::from_millis(500);
@@ -32,6 +34,8 @@ const FOLLOW_UP_DELAY: Duration = Duration::from_millis(500);
 const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 const MICROPHONE_RETRY: Duration = Duration::from_secs(10);
 const STOP_LIMIT: Duration = Duration::from_secs(3);
+/// How long the Sendspin player may take to open the speaker.
+const OPENING_LIMIT: Duration = Duration::from_secs(3);
 const NOTE_TIME: Duration = Duration::from_secs(12);
 const RINGS: usize = 20;
 const MAX_SOUND_BYTES: u64 = 64 * 1024 * 1024;
@@ -48,7 +52,10 @@ pub struct VoiceSettings {
     /// Part of the device's name; empty for the default.
     pub microphone: String,
     pub speaker: String,
+    /// Replies, announcements and timers.
     pub volume: f32,
+    /// Music: Sendspin, and what Home Assistant plays here. This is the one that its media player shows.
+    pub media_volume: f32,
     pub port: u16,
     /// Lets Home Assistant find this display by itself.
     pub discoverable: bool,
@@ -70,6 +77,7 @@ impl Default for VoiceSettings {
             microphone: String::new(),
             speaker: String::new(),
             volume: 0.7,
+            media_volume: 0.7,
             port: 6053,
             discoverable: true,
             // The 2 marks an address that no manufacturer has assigned.
@@ -118,6 +126,14 @@ pub enum Event {
     Settings(VoiceSettings),
     /// The address that this display uses for Home Assistant.
     HomeAssistant(String),
+    /// What plays through Sendspin.
+    Playback(PlaybackState),
+    /// Someone changed the volume of voice or music elsewhere.
+    Volumes(f32, f32),
+    /// Plays this notification sound, or the built-in one, at this volume.
+    Chime(Option<Vec<u8>>, f32),
+    /// Closes the microphone, answers, and opens it again when the other side has finished.
+    ReleaseMicrophone(Sender<()>, Receiver<()>),
     Stop,
 }
 
@@ -193,6 +209,26 @@ impl Satellite {
         let _ = self.events.send(Event::HomeAssistant(address));
     }
 
+    pub fn show_playback(&self, playback: PlaybackState) {
+        let _ = self.events.send(Event::Playback(playback));
+    }
+
+    pub fn change_volumes(&self, voice: f32, media: f32) {
+        let _ = self.events.send(Event::Volumes(voice, media));
+    }
+
+    pub fn chime(&self, file: Option<Vec<u8>>, volume: f32) {
+        let _ = self.events.send(Event::Chime(file, volume));
+    }
+
+    /// Closes the microphone until the result is dropped.
+    pub fn release_microphone(&self) -> Sender<()> {
+        let ((released, wait), (resume, finished)) = (mpsc::channel(), mpsc::channel());
+        let _ = self.events.send(Event::ReleaseMicrophone(released, finished));
+        let _ = wait.recv_timeout(OPENING_LIMIT);
+        resume
+    }
+
     pub fn change_settings(&self, settings: VoiceSettings) {
         let _ = self.events.send(Event::Settings(settings));
     }
@@ -251,7 +287,11 @@ struct Engine {
     continue_conversation: bool,
     media_state: MediaState,
     media_playing: bool,
+    sendspin: PlaybackState,
+    /// Silences the music only.
     muted: bool,
+    /// The notification sound plays.
+    chiming: bool,
     heard: String,
     reply: String,
     note: String,
@@ -289,7 +329,9 @@ impl Engine {
             continue_conversation: false,
             media_state: MediaState::Idle,
             media_playing: false,
+            sendspin: PlaybackState::default(),
             muted: false,
+            chiming: false,
             heard: String::new(),
             reply: String::new(),
             note: String::new(),
@@ -308,6 +350,7 @@ impl Engine {
             self.advance();
         }
         self.phase = Phase::Idle;
+        self.service.duck(false);
         self.subscribers.clear();
         self.note.clear();
         self.show();
@@ -357,7 +400,12 @@ impl Engine {
             }
             Event::MusicDownloaded(playback, sound) if playback == self.music_playback => {
                 match sound.and_then(|sound| self.speaker()?.play_music(sound)) {
-                    Ok(()) => self.media_playing = true,
+                    Ok(()) => {
+                        self.media_playing = true;
+                        if self.sendspin.playing {
+                            self.service.control_playback(PlaybackCommand::Pause);
+                        }
+                    }
                     Err(error) => log::error!("{error}"),
                 }
                 self.update_media();
@@ -366,6 +414,33 @@ impl Engine {
             Event::Tapped => self.tapped(),
             Event::Settings(settings) => self.change_settings(settings),
             Event::HomeAssistant(address) => self.home_assistant = address,
+            Event::Playback(playback) => self.show_playback(playback),
+            Event::Volumes(voice, media) => {
+                // Whoever changes the volume of the music wants to hear it.
+                self.muted &= media == self.settings.media_volume;
+                (self.settings.volume, self.settings.media_volume) = (voice, media);
+                self.apply_volumes();
+                self.broadcast_media();
+            }
+            // It would disturb a conversation, and the microphone would hear it.
+            Event::Chime(file, volume) if self.phase == Phase::Idle && !self.chiming => {
+                match self.speaker().and_then(|speaker| speaker.play_chime(file, volume)) {
+                    Ok(()) => {
+                        self.chiming = true;
+                        self.duck();
+                    }
+                    Err(error) => log::error!("{error}"),
+                }
+            }
+            Event::Chime(..) => {}
+            Event::ReleaseMicrophone(released, finished) => {
+                let was_listening = self.microphone.take().is_some();
+                let _ = released.send(());
+                let _ = finished.recv_timeout(OPENING_LIMIT);
+                if was_listening {
+                    self.open_microphone(false);
+                }
+            }
             Event::Stop => {}
         }
     }
@@ -392,6 +467,10 @@ impl Engine {
             self.media_playing = false;
             self.update_media();
         }
+        if self.chiming && self.speaker.as_ref().is_none_or(|speaker| !speaker.is_chiming()) {
+            self.chiming = false;
+            self.duck();
+        }
         if self.microphone_retry.is_some_and(|at| Instant::now() >= at) {
             self.microphone_retry = None;
             self.update_microphone();
@@ -404,11 +483,18 @@ impl Engine {
         log::debug!("Voice: {phase:?}");
         self.phase = phase;
         self.since = Instant::now();
-        if let Some(speaker) = &mut self.speaker {
-            speaker.duck(phase != Phase::Idle);
-        }
+        self.duck();
         self.show();
         self.update_media();
+    }
+
+    /// Lowers the music while anything else is to be heard.
+    fn duck(&mut self) {
+        let ducked = self.phase != Phase::Idle || self.chiming;
+        if let Some(speaker) = &mut self.speaker {
+            speaker.duck(ducked);
+        }
+        self.service.duck(ducked);
     }
 
     fn tapped(&mut self) {
@@ -563,9 +649,15 @@ impl Engine {
             kind::DEVICE_INFO_REQUEST => connection.send(kind::DEVICE_INFO_RESPONSE, self.device_info()),
             kind::LIST_ENTITIES_REQUEST => {
                 connection.send(kind::LIST_MEDIA_PLAYER, media_player());
+                for (key, id, name) in TRACK_SENSORS {
+                    connection.send(kind::LIST_TEXT_SENSOR, Writer::new().string(1, id).fixed32(2, key).string(3, name).string(5, "mdi:music"));
+                }
                 connection.send(kind::LIST_ENTITIES_DONE, Writer::new());
             }
-            kind::SUBSCRIBE_STATES => connection.send(kind::MEDIA_PLAYER_STATE, self.media_message()),
+            kind::SUBSCRIBE_STATES => {
+                connection.send(kind::MEDIA_PLAYER_STATE, self.media_message());
+                self.send_track(connection);
+            }
             kind::MEDIA_PLAYER_COMMAND => self.media_command(message),
             kind::SUBSCRIBE_VOICE => {
                 self.subscribers.retain(|subscriber| *subscriber != connection.id);
@@ -691,14 +783,15 @@ impl Engine {
 
     fn speaker(&mut self) -> Result<&mut Speaker, String> {
         if self.speaker.is_none() {
-            let volume = if self.muted { 0. } else { self.settings.volume };
             // macOS can lock up when a speaker opens while a microphone on the same device runs.
             let was_listening = self.microphone.take().is_some();
-            let speaker = Speaker::open(&self.settings.speaker, volume);
+            let speaker = Speaker::open(&self.settings.speaker);
             if was_listening {
                 self.open_microphone(false);
             }
             self.speaker = Some(speaker?);
+            self.apply_volumes();
+            self.duck();
         }
         Ok(self.speaker.as_mut().expect("the speaker was just opened"))
     }
@@ -812,12 +905,17 @@ impl Engine {
             }
         }
         if message.bool(4) {
-            self.settings.volume = message.float(5).clamp(0., 1.);
+            self.settings.media_volume = message.float(5).clamp(0., 1.);
             self.muted = false;
-            self.apply_volume();
+            self.apply_volumes();
             self.save_settings();
         }
         if message.bool(2) {
+            // What Home Assistant itself plays here comes first, then Sendspin.
+            let command = [PlaybackCommand::Play, PlaybackCommand::Pause, PlaybackCommand::Stop].get(message.uint(3) as usize);
+            if let (false, true, Some(command)) = (self.media_playing, self.sendspin.has_track(), command) {
+                self.service.control_playback(*command);
+            }
             match (message.uint(3), &self.speaker) {
                 (0, Some(speaker)) => speaker.music().play(),
                 (1, Some(speaker)) => speaker.music().pause(),
@@ -829,7 +927,8 @@ impl Engine {
                 }
                 (command @ (3 | 4), _) => {
                     self.muted = command == 3;
-                    self.apply_volume();
+                    self.service.mute_player(self.muted);
+                    self.apply_volumes();
                 }
                 _ => {}
             }
@@ -840,10 +939,10 @@ impl Engine {
         self.broadcast_media();
     }
 
-    fn apply_volume(&mut self) {
-        let volume = if self.muted { 0. } else { self.settings.volume };
+    fn apply_volumes(&mut self) {
+        let music = if self.muted { 0. } else { self.settings.media_volume };
         if let Some(speaker) = &mut self.speaker {
-            speaker.set_volume(volume);
+            speaker.set_volumes(self.settings.volume, music);
         }
     }
 
@@ -852,12 +951,43 @@ impl Engine {
         let state = match self.phase {
             Phase::Speaking if self.announcing => MediaState::Announcing,
             _ if self.media_playing && paused => MediaState::Paused,
-            _ if self.media_playing => MediaState::Playing,
+            _ if self.media_playing || self.sendspin.playing => MediaState::Playing,
+            _ if self.sendspin.has_track() => MediaState::Paused,
             _ => MediaState::Idle,
         };
         if state != self.media_state {
             self.media_state = state;
             self.broadcast_media();
+        }
+    }
+
+    fn show_playback(&mut self, playback: PlaybackState) {
+        let old = std::mem::replace(&mut self.sendspin, playback);
+        if self.sendspin.playing && !old.playing && self.media_playing {
+            // The newest music wins.
+            if let Some(speaker) = &self.speaker {
+                speaker.music().stop();
+            }
+            self.media_playing = false;
+        }
+        let track = |state: &PlaybackState| [state.title.clone(), state.artist.clone(), state.album.clone()];
+        if track(&old) != track(&self.sendspin) {
+            for connection in &self.connections {
+                self.send_track(connection);
+            }
+        }
+        if old.muted != self.sendspin.muted {
+            self.muted = self.sendspin.muted;
+            self.apply_volumes();
+            self.broadcast_media();
+        }
+        self.update_media();
+    }
+
+    fn send_track(&self, connection: &Connection) {
+        let texts = [&self.sendspin.title, &self.sendspin.artist, &self.sendspin.album];
+        for ((key, ..), text) in TRACK_SENSORS.iter().zip(texts) {
+            connection.send(kind::TEXT_SENSOR_STATE, Writer::new().fixed32(1, *key).string(2, text));
         }
     }
 
@@ -868,7 +998,7 @@ impl Engine {
     }
 
     fn media_message(&self) -> Writer {
-        Writer::new().fixed32(1, MEDIA_PLAYER_KEY).uint(2, self.media_state as u64).float(3, self.settings.volume).bool(4, self.muted)
+        Writer::new().fixed32(1, MEDIA_PLAYER_KEY).uint(2, self.media_state as u64).float(3, self.settings.media_volume).bool(4, self.muted || self.sendspin.playing && self.sendspin.muted)
     }
 
     // Settings and screen
@@ -884,7 +1014,7 @@ impl Engine {
             self.microphone = None;
         }
         self.microphone_retry = None;
-        self.apply_volume();
+        self.apply_volumes();
         if self.settings.microphone_muted && !matches!(self.phase, Phase::Idle | Phase::Ringing | Phase::Speaking) {
             self.abort_run();
             self.go_idle();
@@ -895,7 +1025,7 @@ impl Engine {
     }
 
     fn save_settings(&self) {
-        self.service.keep_voice(self.settings.wake_word.clone(), self.settings.volume);
+        self.service.keep_voice(self.settings.wake_word.clone(), self.settings.media_volume);
     }
 
     fn set_note(&mut self, note: String) {

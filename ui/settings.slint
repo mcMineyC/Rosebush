@@ -2,7 +2,7 @@
 // in Figma: categories on the left, the chosen one's details on the right.
 import { MaterialPalette, Icon, IconButton, TonalButton, FilledButton, Slider, Switch, TextField, ScrollView, StateLayerArea, VerticalDivider } from "@material";
 import { Label } from "tiles.slint";
-import { Setup, Home, Player, Alerts, Voice } from "state.slint";
+import { Setup, Home, Player, Alerts, Voice, Sounds } from "state.slint";
 import { AppIcons } from "icons.slint";
 import { Theme } from "theme.slint";
 
@@ -70,6 +70,84 @@ component SwitchRow inherits Row {
         checked <=> root.checked;
         checked_state_changed(checked) => { root.toggled(checked); }
     }
+}
+
+// Part of a group: big corners on the outside of the group, small ones between its items.
+component Item inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <string> value;
+    in property <bool> first;
+    in property <bool> last;
+    x: 20px;
+    width: 550px;
+    height: 72px;
+    border-top-left-radius: root.first ? 24px : 6px;
+    border-top-right-radius: root.first ? 24px : 6px;
+    border-bottom-left-radius: root.last ? 24px : 6px;
+    border-bottom-right-radius: root.last ? 24px : 6px;
+    background: MaterialPalette.surface_container_high;
+    clip: true;
+    @children
+}
+
+component TextItem inherits Item {
+    in property <length> text-width: 390px;
+    Icon { x: 20px; width: 24px; source: root.icon; colorize: MaterialPalette.on_surface_variant; }
+    Label { x: 60px; y: 12px; width: root.text-width; text: root.name; }
+    Label { x: 60px; y: 38px; width: root.text-width; text: root.value; size: 14px; color: MaterialPalette.on_surface_variant; }
+    @children
+}
+
+// Leads to a section of its own.
+component LinkItem inherits TextItem {
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.name + ", " + root.value;
+    accessible-action-default => { root.clicked(); }
+    StateLayerArea { width: 100%; height: 100%; color: MaterialPalette.on_surface; clicked => { root.clicked(); } }
+    Icon { x: 506px; width: 24px; source: AppIcons.chevron-right; colorize: MaterialPalette.on_surface_variant; }
+}
+
+component SwitchItem inherits TextItem {
+    in-out property <bool> checked;
+    callback toggled(checked: bool);
+    value: root.checked ? "On" : "Off";
+    Switch {
+        x: 478px; width: 52px; height: 32px;
+        accessible-label: root.name;
+        checked <=> root.checked;
+        checked_state_changed(checked) => { root.toggled(checked); }
+    }
+}
+
+component SliderItem inherits Item {
+    in-out property <float> level;
+    in property <float> maximum: 100;
+    in property <bool> enabled: true;
+    callback released();
+    height: 96px;
+    Icon { x: 20px; y: 36px; width: 24px; source: root.icon; colorize: MaterialPalette.on_surface_variant; }
+    Label { x: 60px; y: 12px; width: 340px; text: root.name; }
+    Label { x: 410px; y: 12px; width: 120px; horizontal-alignment: right; text: root.value; size: 14px; color: MaterialPalette.on_surface_variant; }
+    Slider {
+        x: 60px; y: 42px; width: 470px; height: 44px;
+        enabled: root.enabled; maximum: root.maximum; value <=> root.level;
+        released(value) => { root.released(); }
+        accessible-label: root.name;
+    }
+}
+
+component VolumeItem inherits SliderItem {
+    value: round(self.level) + "%";
+    released => { Sounds.changed-volume(); }
+}
+
+component GroupTitle inherits Label {
+    x: 40px;
+    size: 14px;
+    weight: Theme.medium;
+    color: MaterialPalette.primary;
 }
 
 // A category with its heading. All of it scrolls when it is longer than the panel.
@@ -146,24 +224,71 @@ component DisplaySettings inherits Page {
 }
 
 component SoundSettings inherits Page {
-    icon: AppIcons.volume-up; title: "Sound"; text: "Choose how this screen sounds";
-    end: root.choosing == 0 ? 492px : 150px + (root.options.length + 1) * 56px;
-    // 1 while choosing a microphone, 2 for a speaker.
-    property <int> choosing;
-    property <[string]> options: root.choosing == 1 ? Voice.microphones : Voice.speakers;
-    property <string> chosen: root.choosing == 1 ? Voice.microphone : Voice.speaker;
-    changed choosing => { root.content-y = 0; }
+    // The section that is open: 1 microphone, 2 speaker, 3 notification sound, 4 Sendspin, or 0 for all of them.
+    property <int> section;
+    property <[string]> options: root.section == 1 ? Voice.microphones : Voice.speakers;
+    property <string> chosen: root.section == 1 ? Voice.microphone : Voice.speaker;
+    // The page for a phone closes when a sound has arrived, or after a while.
+    property <bool> uploading: Sounds.upload-address != "";
+    changed uploading => { if !root.uploading && root.section == 3 && Sounds.upload-problem == "" { root.section = 0; } }
+    changed section => { root.content-y = 0; }
+
+    icon: root.section == 0 ? AppIcons.volume-up : AppIcons.chevron-left;
+    title: root.section == 0 ? "Sound" : root.section == 1 ? "Microphone" : root.section == 2 ? "Speaker" : root.section == 3 ? "Notification sound" : "Sendspin";
+    text: root.section == 0 ? "Choose how this screen sounds" : root.section == 1 ? "Listens for the wake word and for you" : root.section == 2 ? "Plays voice, music and notifications" : root.section == 3 ? "Use a sound from your phone" : "Music in sync with other rooms";
+    end: root.section == 0 ? 893px : root.section == 3 ? 500px : root.section == 4 ? 372px : 126px + (root.options.length + 1) * 56px;
 
     function choose(name: string) {
-        if root.choosing == 1 { Voice.microphone = name; } else { Voice.speaker = name; }
-        root.choosing = 0;
+        if root.section == 1 { Voice.microphone = name; } else { Voice.speaker = name; }
+        root.section = 0;
         Voice.changed-setting();
     }
 
-    if root.choosing != 0: TonalButton { x: 442px; y: 20px; width: 120px; height: 48px; text: "Cancel"; clicked => { root.choosing = 0; } }
-    if root.choosing != 0: Label { x: 28px; y: 118px; text: root.choosing == 1 ? "Microphone" : "Speaker"; weight: Theme.medium; }
-    if root.choosing != 0: Rectangle {
-        x: 28px; y: 150px; width: 542px; height: (root.options.length + 1) * 56px;
+    function back() {
+        if root.section == 3 { Sounds.upload(false); }
+        root.section = 0;
+    }
+
+    if root.section != 0: Rectangle {
+        x: 14px; y: 14px; width: 56px; height: 56px;
+        accessible-role: button;
+        accessible-label: "Back";
+        accessible-action-default => { root.back(); }
+        StateLayerArea { width: 100%; height: 100%; border_radius: 28px; color: MaterialPalette.on_surface; clicked => { root.back(); } }
+    }
+
+    if root.section == 0: Rectangle {
+        x: 0; y: 0; width: 590px; height: 893px;
+        GroupTitle { y: 114px; text: "Volume"; }
+        VolumeItem { y: 142px; first: true; icon: AppIcons.music-note; name: "Media"; level <=> Sounds.media; }
+        VolumeItem { y: 241px; icon: AppIcons.mic; name: "Assistant"; level <=> Sounds.assistant; }
+        VolumeItem { y: 340px; last: true; icon: AppIcons.notifications; name: "Notifications"; level <=> Sounds.notification; }
+
+        GroupTitle { y: 452px; text: "Notifications"; }
+        LinkItem {
+            y: 480px; first: true; icon: AppIcons.notifications; name: "Notification sound"; value: Sounds.own-sound == "" ? "Built-in" : Sounds.own-sound;
+            clicked => { Sounds.upload-problem = ""; Sounds.upload(true); root.section = 3; }
+        }
+        SwitchItem { y: 555px; last: true; icon: AppIcons.do-not-disturb; name: "Do Not Disturb"; checked <=> Alerts.do-not-disturb; toggled(on) => { Alerts.do-not-disturb-changed(on); } }
+
+        GroupTitle { y: 643px; text: "Devices and players"; }
+        LinkItem {
+            y: 671px; first: true; icon: AppIcons.mic; name: "Microphone"; value: Voice.microphone == "" ? "System default" : Voice.microphone;
+            clicked => { Voice.list-devices(); root.section = 1; }
+        }
+        LinkItem {
+            y: 746px; icon: AppIcons.volume-up; name: "Speaker"; value: Voice.speaker == "" ? "System default" : Voice.speaker;
+            clicked => { Voice.list-devices(); root.section = 2; }
+        }
+        LinkItem {
+            y: 821px; last: true; icon: AppIcons.music-note; name: "Sendspin";
+            value: !Player.sendspin ? "Off" : Player.server == "" ? "On · Waiting for a server" : "Connected to " + Player.server;
+            clicked => { root.section = 4; }
+        }
+    }
+
+    if root.section == 1 || root.section == 2: Rectangle {
+        x: 28px; y: 126px; width: 542px; height: (root.options.length + 1) * 56px;
         Pill { x: 0; y: 0; width: 530px; text: "System default"; selected: root.chosen == ""; clicked => { root.choose(""); } }
         for name[i] in root.options: Pill {
             x: 0; y: (i + 1) * 56px; width: 530px;
@@ -173,27 +298,32 @@ component SoundSettings inherits Page {
         }
     }
 
-    if root.choosing == 0: Row {
-        y: 312px; text-width: 330px;
-        icon: AppIcons.mic; name: "Microphone"; value: Voice.microphone == "" ? "System default" : Voice.microphone;
-        TonalButton { x: 410px; width: 120px; height: 48px; text: "Change"; accessible-label: "Change microphone"; clicked => { Voice.list-devices(); root.choosing = 1; } }
+    if root.section == 3 && root.uploading: Image {
+        x: 28px; y: 126px; width: 280px; height: 280px;
+        source: Sounds.code; image-rendering: pixelated;
+        accessible-role: image; accessible-label: "QR code for " + Sounds.upload-address;
     }
-    if root.choosing == 0: Row {
-        y: 405px; text-width: 330px;
-        icon: AppIcons.volume-up; name: "Speaker"; value: Voice.speaker == "" ? "System default" : Voice.speaker;
-        TonalButton { x: 410px; width: 120px; height: 48px; text: "Change"; accessible-label: "Change speaker"; clicked => { Voice.list-devices(); root.choosing = 2; } }
+    if root.section == 3: Label {
+        x: root.uploading ? 332px : 28px; y: 130px; width: root.uploading ? 230px : 534px; wrap: word-wrap;
+        text: root.uploading ? "Scan this with a phone on the same network, then choose a sound there." : Sounds.upload-problem != "" ? Sounds.upload-problem : "One moment…";
     }
-    if root.choosing == 0: Row {
-        y: 126px;
-        icon: AppIcons.volume-up; name: "Media volume"; value: Player.available ? round(Player.volume) + "%" : "No player";
-        Slider {
-            x: 310px; width: 220px; height: 44px;
-            enabled: Player.available; value <=> Player.volume;
-            released(value) => { Player.request-volume(value); }
-            accessible-label: "Media volume";
+    if root.section == 3 && root.uploading: Label { x: 332px; y: 260px; width: 230px; wrap: char-wrap; size: 13px; text: Sounds.upload-address; color: MaterialPalette.on_surface_variant; }
+    if root.section == 3 && Sounds.own-sound != "": TonalButton {
+        x: 28px; y: 430px; width: 280px; height: 48px; text: "Use the built-in sound";
+        clicked => { Sounds.reset-sound(); root.back(); }
+    }
+
+    if root.section == 4: Rectangle {
+        x: 0; y: 126px; width: 590px; height: 246px;
+        SwitchItem { y: 0; first: true; icon: AppIcons.music-note; name: "Sendspin player"; checked <=> Player.sendspin; toggled => { Player.changed-setting(); } }
+        TextItem { y: 75px; icon: AppIcons.wifi; name: "Server"; value: !Player.sendspin ? "Not connected" : Player.server == "" ? "Waiting for a server" : Player.server; }
+        // For speakers that play late, such as Bluetooth ones, so that they keep up with other rooms.
+        SliderItem {
+            y: 150px; last: true; icon: AppIcons.schedule; name: "Speaker delay"; value: round(Player.speaker-delay / 10) * 10 + " ms";
+            enabled: Player.sendspin; maximum: max(500, Player.speaker-delay); level <=> Player.speaker-delay;
+            released => { Player.speaker-delay = round(Player.speaker-delay / 10) * 10; Player.changed-setting(); }
         }
     }
-    if root.choosing == 0: SwitchRow { y: 219px; icon: AppIcons.do-not-disturb; name: "Do Not Disturb"; checked <=> Alerts.do-not-disturb; toggled(on) => { Alerts.do-not-disturb-changed(on); } }
 }
 
 component NetworkSettings inherits Page {
@@ -222,7 +352,7 @@ component NotificationSettings inherits Page {
         toggled => { Setup.changed-setting(); }
     }
     Row {
-        y: 312px; icon: AppIcons.check; name: "Test notification"; value: "Shows a banner on this screen";
+        y: 312px; icon: AppIcons.check; name: "Test notification"; value: "Shows a banner and plays the sound";
         TonalButton { x: 410px; width: 120px; height: 48px; text: "Send"; clicked => { Setup.send-test(); } }
     }
 }
@@ -313,7 +443,8 @@ export component SettingsPanel inherits Rectangle {
             { id: 2, icon: AppIcons.notifications, title: "Notifications", summary: "Action & test", a: "action", b: "home assistant", c: "browser mod", d: "test", e: "test" },
             { id: 4, icon: AppIcons.description, title: "Logs", summary: "Recent activity", a: "errors", b: "activity", c: "detailed", d: "normal", e: "normal" },
         ]: Rectangle {
-            property <bool> shown: root.matches(category.title.to-lowercase(), category.a, category.b, category.c, category.d, category.e, category.f);
+            property <bool> shown: root.matches(category.title.to-lowercase(), category.a, category.b, category.c, category.d, category.e, category.f)
+                || (category.id == 5 && root.matches("sendspin player", "player", "assistant volume", "notification sound", "speaker delay", "delay", "delay"));
             height: self.shown ? 70px : 0px;
             visible: self.shown;
             Category {

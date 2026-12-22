@@ -1,8 +1,10 @@
 //! Holds the parts together and serves the displays that connect to the socket.
 use crate::settings::Settings;
-use crate::voice::{self, Satellite};
+use crate::sendspin::{Command, Sendspin};
+use crate::upload::Upload;
+use crate::voice::{self, Satellite, Speaker};
 use crate::logging;
-use rosebush_protocol::{Event, Request, ServiceSettings, VERSION, VoiceState, WakeWord, from_line, socket_path, to_line};
+use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoiceState, Volumes, WakeWord, from_line, socket_path, to_line, write_private};
 use std::collections::VecDeque;
 use std::fs::{self, DirBuilder};
 use std::io::{BufRead, BufReader, Error, ErrorKind, Result, Write};
@@ -10,6 +12,7 @@ use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -18,6 +21,8 @@ use std::time::Duration;
 /// Messages that may wait for a display before it counts as stuck and has to connect again.
 const BACKLOG: usize = 512;
 const KEPT_LINES: usize = 100;
+/// The uploaded notification sound, in the data folder.
+const SOUND_FILE: &str = "notification-sound";
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Connected displays, and what a new one needs to know. Nothing may log while this is locked.
@@ -26,6 +31,7 @@ struct Displays {
     last_id: usize,
     connected: Vec<(usize, SyncSender<String>)>,
     voice: VoiceState,
+    playback: PlaybackState,
     log: VecDeque<Event>,
 }
 
@@ -40,6 +46,12 @@ pub struct Service {
     folder: PathBuf,
     settings: Mutex<Settings>,
     satellite: Mutex<Option<Satellite>>,
+    sendspin: Mutex<Option<Sendspin>>,
+    /// Someone talks with the assistant, so music plays quietly.
+    ducked: Arc<AtomicBool>,
+    /// A notification sound plays without the satellite.
+    chiming: AtomicBool,
+    upload: Mutex<Option<Upload>>,
     displays: Mutex<Displays>,
 }
 
@@ -50,7 +62,7 @@ impl Service {
         let settings = Settings::load(folder).map_err(|error| format!("Could not read the settings: {error}"))?;
         let (lines, log) = mpsc::channel();
         logging::init(&settings.log_level, lines);
-        let service = Arc::new(Self { folder: folder.to_owned(), settings: Mutex::new(settings), satellite: Mutex::default(), displays: Mutex::default() });
+        let service = Arc::new(Self { folder: folder.to_owned(), settings: Mutex::new(settings), satellite: Mutex::default(), sendspin: Mutex::default(), ducked: Arc::default(), chiming: AtomicBool::default(), upload: Mutex::default(), displays: Mutex::default() });
 
         let logged = service.clone();
         thread::spawn(move || {
@@ -64,6 +76,7 @@ impl Service {
             }
         });
         service.start_voice(&mut service.satellite.lock().unwrap());
+        service.start_sendspin();
         let served = service.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
@@ -97,7 +110,7 @@ impl Service {
         let settings = self.shown_settings();
         let id = {
             let mut displays = self.displays.lock().unwrap();
-            let first = [settings, Event::Voice(displays.voice.clone())];
+            let first = [settings, Event::Voice(displays.voice.clone()), Event::Playback(displays.playback.clone())];
             for event in first.iter().chain(&displays.log) {
                 // The queue is empty and longer than all of this.
                 let _ = sender.try_send(to_line(event));
@@ -146,7 +159,18 @@ impl Service {
                     Some(_) => drop(satellite.take()),
                     None => self.start_voice(&mut satellite),
                 }
+                drop(satellite);
+                self.tell_player(Command::Speaker(self.settings.lock().unwrap().voice.speaker.clone()));
             }
+            Request::SetPlayer(choices) => self.choose_player(choices),
+            Request::SetVolumes(volumes) => self.choose_volumes(volumes),
+            Request::Chime => self.chime(),
+            Request::Upload { open } => self.offer_upload(open),
+            Request::ResetSound => {
+                self.change_settings(|settings| settings.notification_sound.clear());
+                self.chime();
+            }
+            Request::Playback { command } => self.control_playback(command),
             Request::ListDevices => {
                 // In its own thread, because some sound drivers answer slowly.
                 let service = self.clone();
@@ -196,6 +220,9 @@ impl Service {
             name: settings.voice.name.clone(),
             port: settings.voice.port,
             key: settings.voice.key.clone(),
+            player: PlayerChoices { enabled: settings.sendspin.enabled, delay: settings.sendspin.delay },
+            volumes: Volumes { media: percent(settings.voice.media_volume), assistant: percent(settings.voice.volume), notification: percent(settings.notification_volume) },
+            notification_sound: settings.notification_sound.clone(),
         })
     }
 
@@ -210,7 +237,10 @@ impl Service {
             return;
         }
         match Satellite::start(self.clone(), settings, home_assistant, self.folder.clone()) {
-            Ok(started) => *satellite = Some(started),
+            Ok(started) => {
+                started.show_playback(self.displays.lock().unwrap().playback.clone());
+                *satellite = Some(started);
+            }
             Err(error) => log::error!("{error}"),
         }
     }
@@ -223,10 +253,205 @@ impl Service {
         }
     }
 
-    /// Home Assistant changed the wake word or the volume.
+    /// Home Assistant changed the wake word or the volume of the music.
     pub(crate) fn keep_voice(&self, wake_word: String, volume: f32) {
-        self.change_settings(|settings| (settings.voice.wake_word, settings.voice.volume) = (wake_word, volume));
+        self.change_settings(|settings| (settings.voice.wake_word, settings.voice.media_volume) = (wake_word, volume));
+        self.tell_player(Command::Volume(percent(volume)));
     }
+
+    fn choose_volumes(self: &Arc<Self>, volumes: Volumes) {
+        let old = {
+            let settings = self.settings.lock().unwrap();
+            (percent(settings.voice.media_volume), percent(settings.notification_volume))
+        };
+        self.change_settings(|settings| {
+            (settings.voice.media_volume, settings.voice.volume, settings.notification_volume) = (share(volumes.media), share(volumes.assistant), share(volumes.notification));
+        });
+        self.tell_satellite(|satellite| satellite.change_volumes(share(volumes.assistant), share(volumes.media)));
+        if volumes.media != old.0 {
+            self.tell_player(Command::Volume(volumes.media.min(100)));
+            // Whoever sets the volume here wants to hear something.
+            self.tell_player(Command::Mute(false));
+        }
+        if volumes.notification != old.1 {
+            self.chime();
+        }
+    }
+
+    // Notification sound
+
+    fn chime(self: &Arc<Self>) {
+        let (volume, own, speaker) = {
+            let settings = self.settings.lock().unwrap();
+            (settings.notification_volume, !settings.notification_sound.is_empty(), settings.voice.speaker.clone())
+        };
+        if volume == 0. {
+            return;
+        }
+        let read = || fs::read(self.folder.join(SOUND_FILE)).map_err(|error| log::error!("Could not read the notification sound: {error}")).ok();
+        let file = if own { read() } else { None };
+        // The satellite keeps the speaker open, and not every speaker can be opened twice.
+        if let Some(satellite) = &*self.satellite.lock().unwrap() {
+            return satellite.chime(file, volume);
+        }
+        if self.chiming.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let service = self.clone();
+        thread::spawn(move || {
+            service.duck(true);
+            match Speaker::open(&speaker).and_then(|speaker| speaker.play_chime(file, volume).map(|()| speaker)) {
+                Ok(speaker) => {
+                    while speaker.is_chiming() {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+                Err(error) => log::error!("{error}"),
+            }
+            service.duck(false);
+            service.chiming.store(false, Ordering::Relaxed);
+        });
+    }
+
+    fn offer_upload(self: &Arc<Self>, open: bool) {
+        let mut upload = self.upload.lock().unwrap();
+        // Closes an earlier page first.
+        *upload = None;
+        let mut problem = String::new();
+        if open {
+            let port = self.settings.lock().unwrap().upload_port;
+            let (taker, ender) = (self.clone(), self.clone());
+            match Upload::start(port, move |name, sound| taker.take_sound(name, sound), move || ender.end_upload()) {
+                Ok(started) => *upload = Some(started),
+                Err(error) => {
+                    log::error!("{error}");
+                    problem = error;
+                }
+            }
+        }
+        let address = upload.as_ref().map(|upload| upload.address.clone()).unwrap_or_default();
+        self.displays.lock().unwrap().send(&Event::Upload { address, problem });
+    }
+
+    fn end_upload(self: &Arc<Self>) {
+        // The display may have opened a new page meanwhile.
+        if self.upload.lock().unwrap().as_ref().is_some_and(Upload::is_over) {
+            self.offer_upload(false);
+        }
+    }
+
+    fn take_sound(self: &Arc<Self>, name: String, sound: Vec<u8>) -> std::result::Result<(), String> {
+        voice::check_sound(sound.clone())?;
+        write_private(&self.folder.join(SOUND_FILE), &sound).map_err(|error| format!("Could not save the sound: {error}"))?;
+        log::info!("New notification sound: {name}");
+        self.change_settings(|settings| settings.notification_sound = name);
+        self.chime();
+        Ok(())
+    }
+
+    // Sendspin
+
+    fn start_sendspin(self: &Arc<Self>) {
+        let settings = self.settings.lock().unwrap().clone();
+        if !settings.sendspin.enabled {
+            return;
+        }
+        match Sendspin::start(self.clone(), &settings, &self.folder, self.ducked.clone()) {
+            Ok(started) => *self.sendspin.lock().unwrap() = Some(started),
+            Err(error) => log::error!("{error}"),
+        }
+    }
+
+    fn tell_player(&self, command: Command) {
+        if let Some(sendspin) = &*self.sendspin.lock().unwrap() {
+            sendspin.tell(command);
+        }
+    }
+
+    fn choose_player(self: &Arc<Self>, choices: PlayerChoices) {
+        let was_enabled = self.settings.lock().unwrap().sendspin.enabled;
+        let delay = choices.delay.min(5000);
+        self.change_settings(|settings| (settings.sendspin.enabled, settings.sendspin.delay) = (choices.enabled, delay));
+        self.tell_player(Command::Delay(delay));
+        if choices.enabled && !was_enabled {
+            self.start_sendspin();
+        } else if !choices.enabled {
+            // Stopping waits for the player's thread, which must be able to get at the others meanwhile.
+            let stopped = self.sendspin.lock().unwrap().take();
+            drop(stopped);
+        }
+    }
+
+    fn tell_satellite(&self, tell: impl FnOnce(&Satellite)) {
+        if let Some(satellite) = &*self.satellite.lock().unwrap() {
+            tell(satellite);
+        }
+    }
+
+    pub(crate) fn control_playback(&self, command: PlaybackCommand) {
+        self.tell_player(Command::Playback(command));
+    }
+
+    pub(crate) fn mute_player(&self, muted: bool) {
+        self.tell_player(Command::Mute(muted));
+    }
+
+    pub(crate) fn duck(&self, ducked: bool) {
+        self.ducked.store(ducked, Ordering::Relaxed);
+    }
+
+    pub(crate) fn show_playback(&self, state: PlaybackState) {
+        {
+            let mut displays = self.displays.lock().unwrap();
+            if displays.playback == state {
+                return;
+            }
+            displays.playback = state.clone();
+            displays.send(&Event::Playback(state.clone()));
+        }
+        self.tell_satellite(|satellite| satellite.show_playback(state));
+    }
+
+    /// The Sendspin server changed the volume or the delay, or something here did.
+    pub(crate) fn keep_player(&self, volume: u8, delay: u16) {
+        let (old, voice) = {
+            let settings = self.settings.lock().unwrap();
+            ((percent(settings.voice.media_volume), settings.sendspin.delay), settings.voice.volume)
+        };
+        if old == (volume, delay) {
+            return;
+        }
+        self.change_settings(|settings| {
+            settings.sendspin.delay = delay;
+            if volume != old.0 {
+                settings.voice.media_volume = share(volume);
+            }
+        });
+        if volume != old.0 {
+            self.tell_satellite(|satellite| satellite.change_volumes(voice, share(volume)));
+        }
+    }
+
+    pub(crate) fn keep_last_server(&self, server: &str) {
+        if self.settings.lock().unwrap().sendspin.last_server != server {
+            self.change_settings(|settings| settings.sendspin.last_server = server.to_owned());
+        }
+    }
+
+    /// Opens a speaker without a microphone running. On macOS both on one device can lock up.
+    pub(crate) fn open_speaker<T>(&self, open: impl FnOnce() -> T) -> T {
+        let _resume = if cfg!(target_os = "macos") { self.satellite.lock().unwrap().as_ref().map(Satellite::release_microphone) } else { None };
+        open()
+    }
+}
+
+fn share(percent: u8) -> f32 {
+    f32::from(percent.min(100)) / 100.
+}
+
+/// A volume from 0 to 1 in whole percent.
+pub(crate) fn percent(volume: f32) -> u8 {
+    (volume.clamp(0., 1.) * 100.).round() as u8
 }
 
 fn listen(path: &Path) -> Result<UnixListener> {
@@ -276,6 +501,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("rosebush-{}", std::process::id()));
         let mut settings = Settings::default();
         settings.voice.enabled = false;
+        settings.sendspin.enabled = false;
         settings.save(&folder).unwrap();
         let service = Service::start(&folder).unwrap();
         assert!(Service::start(&folder).is_err_and(|error| error.to_string().contains("already running")));

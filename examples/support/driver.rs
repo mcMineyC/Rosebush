@@ -46,6 +46,17 @@ pub fn tap(ui: &MainWindow, x: f32, y: f32) {
     down(ui, x, y);
     up(ui, x, y);
 }
+/// Drags the settings to their end. They take a moment to stand still.
+#[allow(dead_code)]
+pub fn to_the_end() -> Step {
+    act(|ui| {
+        down(ui, 990., 560.);
+        for y in [500., 400., 300., 200., 100., 50.] {
+            mv(ui, 990., y);
+        }
+        up(ui, 990., 50.);
+    })
+}
 #[allow(dead_code)]
 pub fn type_text(ui: &MainWindow, text: &str) {
     for letter in text.chars() {

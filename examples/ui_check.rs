@@ -2,8 +2,8 @@
 //! Usage: cargo run --example ui_check -- <output folder>
 #[path = "support/driver.rs"]
 mod driver;
-use driver::{act, after, down, mv, play, shot, tap, type_text, up};
-use rosebud::{Alerts, Home, Planner, Player, Routine, Setup};
+use driver::{act, after, down, mv, play, shot, tap, to_the_end, type_text, up};
+use rosebud::{Alerts, Home, Planner, Player, Routine, Setup, Sounds};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -64,6 +64,14 @@ fn main() {
             assert!(h.get_lights_on(), "hold must not toggle");
         }),
         shot("5-light-controls"),
+        // The second row starts with the fifth preset; the place after the last one adds another.
+        act(|ui| tap(ui, 448., 304.)),
+        act(|ui| assert_eq!(ui.global::<Home>().get_popup_colour(), 4, "preset")),
+        act(|ui| tap(ui, 448., 392.)),
+        act(|ui| assert!(ui.global::<Home>().get_popup_picking(), "new preset")),
+        shot("5a-new-preset"),
+        act(|ui| tap(ui, 688., 476.)),
+        act(|ui| assert!(!ui.global::<Home>().get_popup_picking(), "cancel")),
         act(|ui| tap(ui, 251., 238.)),
         act(|ui| assert!((ui.global::<Home>().get_lights_level() - 75.).abs() <= 1., "tall slider: {}", ui.global::<Home>().get_lights_level())),
         act(|ui| tap(ui, 896., 92.)),
@@ -96,9 +104,24 @@ fn main() {
         act(|ui| assert!((ui.global::<Home>().get_screen_brightness() - 50.).abs() <= 1.)),
         shot("9-settings-display"),
         act(|ui| tap(ui, 196., 244.)),
-        act(|ui| tap(ui, 934., 286.)),
-        act(|ui| assert!(ui.global::<Alerts>().get_do_not_disturb(), "do not disturb")),
         shot("10-settings-sound"),
+        // The three volumes are a group of their own.
+        act(|ui| tap(ui, 725., 230.)),
+        act(|ui| {
+            let sounds = ui.global::<Sounds>();
+            assert!((sounds.get_media() - 50.).abs() <= 3. && (sounds.get_assistant(), sounds.get_notification()) == (70., 70.), "media: {}", sounds.get_media());
+        }),
+        to_the_end(),
+        after(700, |ui| tap(ui, 934., 254.)),
+        act(|ui| assert!(ui.global::<Alerts>().get_do_not_disturb(), "do not disturb")),
+        shot("10b-settings-sound-end"),
+        // Sendspin has a section of its own, and the arrow leads back.
+        act(|ui| tap(ui, 700., 520.)),
+        shot("10c-settings-sendspin"),
+        act(|ui| tap(ui, 934., 186.)),
+        act(|ui| assert!(!ui.global::<Player>().get_sendspin(), "Sendspin off")),
+        act(|ui| tap(ui, 452., 66.)),
+        shot("10d-settings-back"),
         act(|ui| tap(ui, 196., 314.)),
         shot("11-settings-voice"),
         act(|ui| tap(ui, 196., 384.)),

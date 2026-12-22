@@ -2,16 +2,15 @@
 //! Nothing here touches the window or the network.
 use crate::home_assistant::{CalendarEvent, Card};
 use crate::icons::{self, Icon};
+use crate::presets;
 use crate::planner::{Page, Planner};
 use crate::settings::Settings;
 use crate::visibility::{Surroundings, items};
 use chrono::{DateTime, Days, FixedOffset, NaiveDate, NaiveTime, Timelike};
+use rosebush_protocol::PlaybackState;
 use serde_json::Value;
 use std::collections::HashMap;
 
-pub const SWATCHES_KELVIN: [i64; 3] = [2700, 3500, 5000];
-/// Blue, lavender, rose, mint, peach and yellow, in the order of the light controls.
-pub const SWATCHES_RGB: [[u8; 3]; 6] = [[70, 110, 255], [170, 90, 255], [255, 80, 130], [90, 255, 170], [255, 140, 70], [255, 210, 60]];
 
 /// Sizes on the Home control page. Two rows of tiles, each in its group, fill the screen.
 const PAGE_WIDTH: f32 = 872.;
@@ -56,6 +55,8 @@ pub struct Model {
     pub planner: Planner,
     /// The action that sends notifications to this display, or why there is none.
     pub notify_action: String,
+    /// The registry's options for each light that Home Assistant can keep any for. Colour presets are among them.
+    pub light_options: HashMap<String, Value>,
     /// The id of the user whose token this is.
     pub user: String,
 }
@@ -67,10 +68,6 @@ pub struct Light {
     pub available: bool,
     pub on: bool,
     pub level: f32,
-    /// Index of the matching swatch in the light controls, or -1.
-    pub colour: i32,
-    pub has_temperature: bool,
-    pub has_colour: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -96,6 +93,30 @@ pub struct Media {
     pub position: f32,
     pub volume: f32,
     pub picture: String,
+}
+
+impl Media {
+    /// What this display itself plays through Sendspin, if that is what the screen should show:
+    /// when it plays, or is paused while the player in Home Assistant (`home`) does not play either.
+    pub fn from_sendspin(state: &PlaybackState, room: &str, volume: u8, home: &Media, now: DateTime<FixedOffset>) -> Option<Self> {
+        if !(state.playing || state.has_track() && !home.playing) {
+            return None;
+        }
+        Some(Self {
+            entity: String::new(),
+            available: true,
+            playing: state.playing,
+            title: if state.title.is_empty() { "Music".into() } else { state.title.clone() },
+            artist: [state.artist.as_str(), state.album.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · "),
+            playlist: state.server.to_uppercase(),
+            room: room.into(),
+            length: state.length as f32,
+            position: state.position_at(now.timestamp_millis()) as f32,
+            volume: volume.into(),
+            // Home Assistant often knows the same track, with its cover.
+            picture: if home.title == state.title { home.picture.clone() } else { String::new() },
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -300,7 +321,6 @@ impl Model {
     pub fn light(&self, entity: &str) -> Light {
         let state = self.state(entity);
         let on = text(state) == "on";
-        let modes: Vec<_> = attribute(state, "supported_color_modes").as_array().into_iter().flatten().filter_map(Value::as_str).collect();
         Light {
             entity: entity.to_owned(),
             name: name(entity, state),
@@ -311,10 +331,12 @@ impl Model {
                 Some(brightness) => (brightness / 255. * 100.).round().max(1.) as f32,
                 None => if on { 100. } else { 0. },
             },
-            colour: swatch(state),
-            has_temperature: modes.contains(&"color_temp"),
-            has_colour: modes.iter().any(|mode| matches!(*mode, "hs" | "xy" | "rgb" | "rgbw" | "rgbww")),
         }
+    }
+
+    /// The colour presets of a light.
+    pub fn presets(&self, entity: &str) -> Vec<Value> {
+        presets::list(self.light_options.get(entity), self.state(entity))
     }
 
     fn climate(&self, chosen: &str) -> Climate {
@@ -851,24 +873,6 @@ fn duration(length: chrono::TimeDelta) -> String {
     }
 }
 
-fn swatch(state: &Value) -> i32 {
-    if attribute(state, "color_mode") == "color_temp" {
-        return match attribute(state, "color_temp_kelvin").as_i64() {
-            Some(..=3100) => 0,
-            Some(3101..=4200) => 1,
-            Some(_) => 2,
-            None => -1,
-        };
-    }
-    let rgb: Vec<_> = attribute(state, "rgb_color").as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
-    let distance = |swatch: &[u8; 3]| swatch.iter().zip(&rgb).map(|(a, b)| (i64::from(*a) - b).pow(2)).sum::<i64>();
-    if rgb.len() != 3 {
-        return -1;
-    }
-    let (index, nearest) = SWATCHES_RGB.iter().map(distance).enumerate().min_by_key(|(_, distance)| *distance).unwrap();
-    if nearest < 3000 { index as i32 + 3 } else { -1 }
-}
-
 pub fn greeting(now: DateTime<FixedOffset>) -> &'static str {
     match now.hour() {
         5..12 => "Good morning",
@@ -921,6 +925,19 @@ mod tests {
         let playing = model(&[("media_player.den", "playing", media.clone())]).view(&Settings::default(), now()).media;
         assert_eq!((playing.position, playing.volume, playing.playing), (90., 42., true));
         assert_eq!(model(&[("media_player.den", "paused", media)]).view(&Settings::default(), now()).media.position, 30.);
+    }
+
+    #[test]
+    fn sendspin_shows_when_it_plays_or_nothing_else_does() {
+        let mut state = PlaybackState { server: "Music Assistant".into(), playing: true, title: "Song".into(), artist: "Band".into(), album: "Album".into(), position: 5., measured: now().timestamp_millis() - 3000, speed: 1., length: 60., ..Default::default() };
+        let home = Media { playing: true, title: "Song".into(), picture: "/cover".into(), ..Default::default() };
+        let shown = Media::from_sendspin(&state, "Kitchen", 40, &home, now()).unwrap();
+        assert_eq!((shown.artist.as_str(), shown.position, shown.volume, shown.picture.as_str()), ("Band · Album", 8., 40., "/cover"));
+        state.playing = false;
+        assert_eq!(Media::from_sendspin(&state, "Kitchen", 40, &home, now()), None);
+        let shown = Media::from_sendspin(&state, "Kitchen", 40, &Media::default(), now()).unwrap();
+        assert_eq!((shown.playing, shown.position, shown.picture.as_str()), (false, 5., ""));
+        assert_eq!(Media::from_sendspin(&PlaybackState::default(), "Kitchen", 40, &Media::default(), now()), None);
     }
 
     #[test]
@@ -1096,12 +1113,5 @@ mod tests {
         assert_eq!(show("2026-12-22", json!({})), "Tomorrow");
         assert_eq!(show("2026-12-31", json!({"format": "relative"})), "In 10 days");
         assert_eq!(show("2026-12-31", json!({})), "Thu 31 Dec");
-    }
-
-    #[test]
-    fn swatches_match_what_the_light_reports() {
-        assert_eq!(swatch(&json!({"attributes": {"color_mode": "color_temp", "color_temp_kelvin": 2702}})), 0);
-        assert_eq!(swatch(&json!({"attributes": {"color_mode": "xy", "rgb_color": [255, 82, 133]}})), 5);
-        assert_eq!(swatch(&json!({"attributes": {"color_mode": "xy", "rgb_color": [0, 0, 0]}})), -1);
     }
 }

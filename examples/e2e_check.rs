@@ -43,6 +43,9 @@ fn main() {
     unsafe { std::env::set_var("XDG_DATA_HOME", &data) };
     let mut settings = rosebush::settings::Settings::default();
     settings.voice.enabled = false;
+    settings.sendspin.enabled = false;
+    // Its sound would play in the room.
+    settings.notification_volume = 0.;
     settings.save(&data.join("rosebush")).unwrap();
     Settings { browser_mod_enabled: true, ..Default::default() }.save().unwrap();
     let service = Rc::new(RefCell::new(Some(service::Service::start())));
@@ -180,7 +183,7 @@ fn main() {
         }),
     ]);
     steps.extend(calls(vec![("light.turn_on", json!({"entity_id": ["light.bed"], "brightness_pct": 65}))]));
-    // Hold for the light controls, then pick rose.
+    // Hold for the light controls, then pick the second of the presets that Home Assistant has for this light.
     steps.push(act(|ui| down(ui, 180., 200.)));
     steps.push(after(800, |ui| up(ui, 180., 200.)));
     steps.push(act(|ui| {
@@ -188,9 +191,43 @@ fn main() {
         assert!(home.get_show_light_controls());
         assert_eq!((home.get_popup_name().as_str(), home.get_popup_colour(), home.get_popup_level()), ("Bed", 0, 65.));
     }));
-    steps.push(act(|ui| tap(ui, 808., 376.)));
+    steps.push(act(|ui| tap(ui, 576., 216.)));
     steps.extend(calls(vec![("light.turn_on", json!({"entity_id": ["light.bed"], "rgb_color": [255, 80, 130]}))]));
+    steps.push(act(|ui| assert_eq!(ui.global::<Home>().get_popup_colour(), 1)));
     steps.push(shot("06-light-controls"));
+    // A new preset: the light shows the colour at once, and saving keeps what else the registry has.
+    steps.push(act(|ui| tap(ui, 704., 216.)));
+    steps.push(act(|ui| {
+        assert!(ui.global::<Home>().get_popup_picking() && ui.global::<Home>().get_popup_has_pick(), "starts with the light's colour");
+        tap(ui, 516., 224.);
+    }));
+    steps.extend(calls(vec![("light.turn_on", json!({"entity_id": ["light.bed"], "hs_color": [90.0, 75.0]}))]));
+    steps.push(shot("06b-new-preset"));
+    steps.push(act(|ui| tap(ui, 826., 476.)));
+    steps.extend(calls(vec![("registry.update", json!({"entity_id": "light.bed", "options_domain": "light", "options": {
+        "other": true, "favorite_colors": [{"color_temp_kelvin": 2700}, {"rgb_color": [255, 80, 130]}, {"hs_color": [90.0, 75.0]}],
+    }}))]));
+    steps.push(until("the new preset", |ui| ui.global::<Home>().get_popup_presets().row_count() == 3 && ui.global::<Home>().get_popup_colour() == 2));
+    steps.push(shot("06c-saved-preset"));
+    // A change in Home Assistant's own app shows up too.
+    steps.push(with!(mock, act(move |_| mock.save_presets("light.bed", json!({"favorite_colors": [{"color_temp_kelvin": 2700}]})))));
+    steps.push(until("presets from elsewhere", |ui| ui.global::<Home>().get_popup_presets().row_count() == 1));
+    // Without the right to change the registry it says so.
+    steps.push(act(|ui| tap(ui, 576., 216.)));
+    steps.push(act(|ui| tap(ui, 640., 394.)));
+    steps.extend(calls(vec![("light.turn_on", json!({"entity_id": ["light.bed"], "color_temp_kelvin": 4350}))]));
+    steps.push(with!(mock, act(move |_| mock.refuse_services(true))));
+    steps.push(act(|ui| tap(ui, 826., 476.)));
+    steps.push(until("refusal", |ui| ui.global::<Alerts>().get_banner_title() == "The preset was not saved"));
+    steps.push(act(|ui| {
+        assert_eq!(ui.global::<Home>().get_popup_presets().row_count(), 1);
+        assert_eq!(ui.global::<Alerts>().get_banner_text(), "Only an administrator's access token can save presets.");
+        ui.global::<Alerts>().set_banner_title("".into());
+    }));
+    steps.push(with!(mock, act(move |_| mock.refuse_services(false))));
+    // A light that Home Assistant has no entry for gets the usual presets and no way to save.
+    steps.push(act(|ui| ui.global::<Home>().invoke_open_light("light.strip".into(), "Strip".into(), true, 50.)));
+    steps.push(act(|ui| assert_eq!((ui.global::<Home>().get_popup_presets().row_count(), ui.global::<Home>().get_popup_can_save()), (8, false))));
     steps.push(act(|ui| tap(ui, 896., 92.)));
     // Three quick taps make one request.
     steps.push(act(|ui| {

@@ -2,17 +2,18 @@
 use crate::daemon::{Daemon, Message};
 use crate::home_assistant::Client;
 use crate::icons::Icon;
-use crate::model::{self, Connection, DayEvent, Model, SWATCHES_KELVIN, SWATCHES_RGB, View};
+use crate::model::{self, Connection, DayEvent, Media, Model, View};
 use crate::notifications::{Notification, NotificationStore};
 use crate::planner::{self, Period};
+use crate::presets;
 use crate::settings::Settings;
 use crate::sync::{self, Shared};
 use crate::{
-    Agenda, Alerts, Backend, CalendarDay, CalendarEvent, Clock, DashBadge, DashGroup, DashHeading, DashTile, DashboardOption, Home, MainWindow, MaterialPalette, MaterialSchemes, NotificationRow, Planner, PlannerBlock, PlannerDay, Player, Routine, Setup, Voice,
+    Agenda, Alerts, Backend, CalendarDay, CalendarEvent, Clock, DashBadge, DashGroup, DashHeading, DashTile, DashboardOption, Home, MainWindow, MaterialPalette, MaterialSchemes, NotificationRow, Planner, PlannerBlock, PlannerDay, Player, Routine, Setup, Sounds, Voice,
     clock, logging, theme,
 };
 use chrono::NaiveDate;
-use rosebush_protocol::{Event, Request, ServiceSettings, VERSION, VoiceChoices, VoicePhase, VoiceState};
+use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoiceChoices, VoicePhase, VoiceState, Volumes};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Global, Model as _, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
@@ -56,6 +57,10 @@ pub struct App {
     daemon: Daemon,
     /// What rosebush last said about itself.
     service: RefCell<ServiceSettings>,
+    /// What plays through Sendspin.
+    playback: RefCell<PlaybackState>,
+    /// The colour to save as a light's new preset.
+    picked: RefCell<Option<Value>>,
 }
 
 impl App {
@@ -87,6 +92,8 @@ impl App {
             showing: Cell::new(false),
             daemon: Daemon::start(ui.as_weak()),
             service: RefCell::default(),
+            playback: RefCell::default(),
+            picked: RefCell::default(),
             settings: RefCell::new(settings),
         });
         app.show_settings(ui);
@@ -148,7 +155,19 @@ impl App {
                 state["attributes"]["brightness"] = json!((level * 2.55).round());
             });
         });
-        on!(Home.on_request_colour(entity, colour) => |app, _, (entity, colour): (SharedString, i32)| app.set_colour(entity.into(), colour as usize));
+        on!(Home.on_request_colour(entity, colour) => |app, _, (entity, colour): (SharedString, i32)| app.apply_preset(entity.into(), colour as usize));
+        on!(Home.on_picker_opened() => |app, ui, ()| {
+            let state = app.shared.model().states.get(ui.global::<Home>().get_popup_entity().as_str()).cloned();
+            app.pick(ui, state.as_ref().and_then(presets::current));
+        });
+        on!(Home.on_request_pick_colour(hue, saturation) => |app, ui, (hue, saturation): (f32, f32)| {
+            app.try_colour(ui, json!({"hs_color": [hue.round(), saturation.round()]}));
+        });
+        on!(Home.on_request_pick_temperature(share) => |app, ui, share: f32| {
+            let (low, high) = app.shared.model().states.get(ui.global::<Home>().get_popup_entity().as_str()).map(presets::limits).unwrap_or((2700, 6500));
+            app.try_colour(ui, json!({"color_temp_kelvin": low + (f64::from(share) * (high - low) as f64).round() as i64}));
+        });
+        on!(Home.on_request_save_preset() => |app, ui, ()| app.save_preset(ui));
         on!(Home.on_request_temperature(entity, target) => |app, _, (entity, target): (SharedString, i32)| app.set_temperature(entity.into(), target));
         on!(Home.on_request_routine(index) => |app, _, index: i32| app.run_routine(index));
         on!(Home.on_request_tile(entity) => |app, _, entity: SharedString| app.tap_tile(entity.into()));
@@ -176,19 +195,48 @@ impl App {
 
         on!(Player.on_request_play_pause() => |app, ui, ()| {
             let playing = ui.global::<Player>().get_playing();
+            if app.plays_sendspin() {
+                return app.control_sendspin(ui, if playing { PlaybackCommand::Play } else { PlaybackCommand::Pause });
+            }
             app.media(if playing { "media_play" } else { "media_pause" }, json!({}), |state| state["state"] = if playing { "playing" } else { "paused" }.into());
         });
-        on!(Player.on_request_next() => |app, _, ()| app.media("media_next_track", json!({}), |_| {}));
-        on!(Player.on_request_previous() => |app, _, ()| app.media("media_previous_track", json!({}), |_| {}));
-        on!(Player.on_request_seek(position) => |app, _, position: f32| {
+        on!(Player.on_request_next() => |app, ui, ()| {
+            if app.plays_sendspin() {
+                return app.control_sendspin(ui, PlaybackCommand::Next);
+            }
+            app.media("media_next_track", json!({}), |_| {});
+        });
+        on!(Player.on_request_previous() => |app, ui, ()| {
+            if app.plays_sendspin() {
+                return app.control_sendspin(ui, PlaybackCommand::Previous);
+            }
+            app.media("media_previous_track", json!({}), |_| {});
+        });
+        on!(Player.on_request_seek(position) => |app, ui, position: f32| {
+            if app.plays_sendspin() {
+                return app.control_sendspin(ui, PlaybackCommand::Seek(position));
+            }
             app.media("media_seek", json!({"seek_position": position.round()}), |state| {
                 state["attributes"]["media_position"] = json!(position);
                 state["attributes"]["media_position_updated_at"] = clock::now().to_rfc3339().into();
             });
         });
-        on!(Player.on_request_volume(volume) => |app, _, volume: f32| {
+        on!(Player.on_request_volume(volume) => |app, ui, volume: f32| {
+            if app.plays_sendspin() {
+                ui.global::<Sounds>().set_media(volume);
+                return app.change_volumes(ui);
+            }
             let volume = f64::from(volume.round()) / 100.;
             app.media("volume_set", json!({"volume_level": volume}), |state| state["attributes"]["volume_level"] = json!(volume));
+        });
+
+        on!(Player.on_changed_setting() => |app, ui, ()| app.change_player(ui));
+        on!(Sounds.on_changed_volume() => |app, ui, ()| app.change_volumes(ui));
+        on!(Sounds.on_upload(open) => |app, _, open: bool| {
+            app.request(&Request::Upload { open });
+        });
+        on!(Sounds.on_reset_sound() => |app, _, ()| {
+            app.request(&Request::ResetSound);
         });
 
         on!(Alerts.on_opened() => |app, ui, ()| {
@@ -299,6 +347,7 @@ impl App {
         logging::set_level(&after.log_level);
         self.daemon.send(&Request::LogLevel { level: after.log_level.clone() });
         self.show_theme(ui, &after);
+        self.show_player(ui, &self.view.borrow().media);
         self.shown_minute.borrow_mut().clear();
         self.tick();
         if (&before.dashboard_path, before.browser_mod_enabled) != (&after.dashboard_path, after.browser_mod_enabled) {
@@ -319,6 +368,8 @@ impl App {
                 Message::Disconnected => {
                     log::warn!("Lost rosebush");
                     Self::show_conversation(ui, &VoiceState::default());
+                    self.show_playback(ui, PlaybackState::default());
+                    Self::show_upload(ui, "", "");
                 }
                 Message::Event(Event::Settings(service)) => {
                     if service.version != VERSION {
@@ -327,6 +378,7 @@ impl App {
                     *self.service.borrow_mut() = service;
                     self.show_service(ui);
                 }
+                Message::Event(Event::Playback(state)) => self.show_playback(ui, state),
                 Message::Event(Event::Voice(state)) => Self::show_conversation(ui, &state),
                 Message::Event(Event::Devices { microphones, speakers }) => {
                     let list = |names: Vec<String>| ModelRc::new(VecModel::from_iter(names.into_iter().map(SharedString::from)));
@@ -334,6 +386,7 @@ impl App {
                     voice.set_microphones(list(microphones));
                     voice.set_speakers(list(speakers));
                 }
+                Message::Event(Event::Upload { address, problem }) => Self::show_upload(ui, &address, &problem),
                 Message::Event(Event::Log { time, level, text }) => logging::add(time, &level, &text),
             }
         }
@@ -379,6 +432,17 @@ impl App {
         voice.set_port(service.port.into());
         let words = service.wake_words.iter().map(|word| (word.phrase.as_str(), word.id.as_str())).chain([("Off", "")]);
         voice.set_wake_words(ModelRc::new(VecModel::from_iter(words.map(|(title, path)| DashboardOption { title: title.into(), path: path.into() }))));
+        let player = ui.global::<Player>();
+        player.set_sendspin(service.player.enabled);
+        player.set_speaker_delay(service.player.delay.into());
+        if self.plays_sendspin() {
+            player.set_volume(service.volumes.media.into());
+        }
+        let sounds = ui.global::<Sounds>();
+        sounds.set_media(service.volumes.media.into());
+        sounds.set_assistant(service.volumes.assistant.into());
+        sounds.set_notification(service.volumes.notification.into());
+        sounds.set_own_sound(service.notification_sound.as_str().into());
     }
 
     /// Adds this display to Home Assistant, so nobody has to type the key there.
@@ -418,12 +482,71 @@ impl App {
         }
     }
 
+    // Sendspin
+
+    fn show_playback(self: &Rc<Self>, ui: &MainWindow, state: PlaybackState) {
+        ui.global::<Player>().set_server(state.server.as_str().into());
+        *self.playback.borrow_mut() = state;
+        // Brings the player in Home Assistant up to date, in case that is the one to show.
+        self.refresh();
+        self.show_player(ui, &self.view.borrow().media);
+    }
+
+    fn sendspin_media(&self, home: &Media) -> Option<Media> {
+        let service = self.service.borrow();
+        Media::from_sendspin(&self.playback.borrow(), &service.name, service.volumes.media, home, clock::now())
+    }
+
+    /// Whether the player on the screen is this display's own.
+    fn plays_sendspin(&self) -> bool {
+        self.sendspin_media(&self.view.borrow().media).is_some()
+    }
+
+    fn control_sendspin(&self, ui: &MainWindow, command: PlaybackCommand) {
+        if !self.request(&Request::Playback { command }) {
+            self.show_player(ui, &self.view.borrow().media);
+        }
+    }
+
+    fn change_player(&self, ui: &MainWindow) {
+        let player = ui.global::<Player>();
+        let choices = PlayerChoices { enabled: player.get_sendspin(), delay: player.get_speaker_delay().round() as u16 };
+        // The service answers with its new settings. Without it, go back to the old ones.
+        if !self.request(&Request::SetPlayer(choices)) {
+            self.show_service(ui);
+        }
+    }
+
+    // Volumes and the notification sound
+
+    fn change_volumes(&self, ui: &MainWindow) {
+        let sounds = ui.global::<Sounds>();
+        let percent = |volume: f32| volume.round() as u8;
+        let volumes = Volumes { media: percent(sounds.get_media()), assistant: percent(sounds.get_assistant()), notification: percent(sounds.get_notification()) };
+        if !self.request(&Request::SetVolumes(volumes)) {
+            self.show_service(ui);
+        }
+    }
+
+    fn show_upload(ui: &MainWindow, address: &str, problem: &str) {
+        let sounds = ui.global::<Sounds>();
+        if let Some(code) = qr_code(address) {
+            sounds.set_code(code);
+        }
+        sounds.set_upload_problem(problem.into());
+        sounds.set_upload_address(address.into());
+    }
+
     // Notifications
 
     fn receive(self: &Rc<Self>, ui: &MainWindow, notification: Notification) {
         log::info!("Notification from {}", notification.source);
         if !self.settings.borrow().do_not_disturb {
             self.banner(&notification.title, &notification.message);
+            // Rosebud's own complaints about a tap need no sound.
+            if notification.source != "rosebud" {
+                self.daemon.send(&Request::Chime);
+            }
         }
         self.change_notifications(ui, |store| store.push(notification));
     }
@@ -506,21 +629,39 @@ impl App {
         self.act(vec![entity], "media_player", service, data, expect);
     }
 
-    fn set_colour(self: &Rc<Self>, entity: String, colour: usize) {
-        if let Some(kelvin) = SWATCHES_KELVIN.get(colour) {
-            let limit = |name, fallback| self.shared.model().states.get(&entity).and_then(|state| state["attributes"][name].as_i64()).unwrap_or(fallback);
-            let kelvin = (*kelvin).max(limit("min_color_temp_kelvin", 0)).min(limit("max_color_temp_kelvin", i64::MAX));
-            self.act(vec![entity], "light", "turn_on", json!({"color_temp_kelvin": kelvin}), |state| {
-                set_on(state, true);
-                state["attributes"]["color_mode"] = "color_temp".into();
-                state["attributes"]["color_temp_kelvin"] = kelvin.into();
-            });
-        } else if let Some(rgb) = SWATCHES_RGB.get(colour - SWATCHES_KELVIN.len()) {
-            self.act(vec![entity], "light", "turn_on", json!({"rgb_color": rgb}), |state| {
-                set_on(state, true);
-                state["attributes"]["color_mode"] = "rgb".into();
-                state["attributes"]["rgb_color"] = json!(rgb);
-            });
+    fn apply_preset(self: &Rc<Self>, entity: String, index: usize) {
+        let preset = self.shared.model().presets(&entity).get(index).cloned();
+        if let Some(preset) = preset {
+            self.apply_colour(entity, &preset);
+        }
+    }
+
+    fn apply_colour(self: &Rc<Self>, entity: String, preset: &Value) {
+        self.act(vec![entity], "light", "turn_on", preset.clone(), |state| {
+            set_on(state, true);
+            presets::show(state, preset);
+        });
+    }
+
+    fn pick(&self, ui: &MainWindow, preset: Option<Value>) {
+        let home = ui.global::<Home>();
+        home.set_popup_has_pick(preset.is_some());
+        if let Some(preset) = &preset {
+            let state = self.shared.model().states.get(home.get_popup_entity().as_str()).cloned().unwrap_or_default();
+            home.set_popup_picked(theme::rgb(presets::rgb(preset, &state)));
+        }
+        *self.picked.borrow_mut() = preset;
+    }
+
+    /// Shows a colour on the light itself, before someone saves it.
+    fn try_colour(self: &Rc<Self>, ui: &MainWindow, preset: Value) {
+        self.apply_colour(ui.global::<Home>().get_popup_entity().into(), &preset);
+        self.pick(ui, Some(preset));
+    }
+
+    fn save_preset(&self, ui: &MainWindow) {
+        if let Some(preset) = self.picked.take() {
+            sync::save_preset(&self.shared, self.settings.borrow().clone(), ui.global::<Home>().get_popup_entity().into(), preset);
         }
     }
 
@@ -602,6 +743,10 @@ impl App {
             if !setup.get_logs().iter().eq(lines.iter().cloned()) {
                 setup.set_logs(ModelRc::new(VecModel::from(lines)));
             }
+        }
+        // Nobody can scan the code any more.
+        if !ui.global::<Sounds>().get_upload_address().is_empty() && !(setup.get_open() && setup.get_section() == 5) {
+            self.daemon.send(&Request::Upload { open: false });
         }
         let now = clock::now();
         let time = now.format(if self.settings.borrow().use_24_hour_mode { "%H:%M" } else { "%-I:%M" }).to_string();
@@ -708,8 +853,25 @@ impl App {
         agenda.set_next_detail(view.agenda.next_detail.as_str().into());
         agenda.set_glance(view.agenda.glance.as_str().into());
 
+        self.show_player(ui, &view.media);
+    }
+
+    /// Shows what this display plays itself, or else the player in Home Assistant.
+    fn show_player(&self, ui: &MainWindow, home: &Media) {
         let player = Player::get(ui);
-        let media = &view.media;
+        let sendspin = self.sendspin_media(home);
+        let colours = sendspin.as_ref().map(|_| self.playback.borrow().colours).unwrap_or_default();
+        let tint = theme::music_colours(&colours, self.settings.borrow().dark_mode);
+        player.set_tinted(tint.is_some());
+        if let Some((background, foreground)) = tint {
+            player.set_background(background);
+            player.set_foreground(foreground);
+        }
+        let [start, middle, end] = theme::cover_colours(&colours).unwrap_or(theme::COVER);
+        player.set_cover_start(start);
+        player.set_cover_middle(middle);
+        player.set_cover_end(end);
+        let media = sendspin.as_ref().unwrap_or(home);
         player.set_available(media.available);
         player.set_playing(media.playing);
         player.set_title(media.title.as_str().into());
@@ -808,12 +970,27 @@ impl App {
 
     fn show_popup(&self, ui: &MainWindow) {
         let home = ui.global::<Home>();
-        let light = self.shared.model().light(&home.get_popup_entity());
+        let entity = home.get_popup_entity();
+        let (light, list, state, can_save) = {
+            let model = self.shared.model();
+            (model.light(&entity), model.presets(&entity), model.states.get(entity.as_str()).cloned().unwrap_or_default(), model.light_options.contains_key(entity.as_str()))
+        };
         home.set_popup_on(light.on);
         home.set_popup_level(light.level);
-        home.set_popup_colour(light.colour);
-        home.set_popup_has_temperature(light.has_temperature);
-        home.set_popup_has_colour(light.has_colour);
+        home.set_popup_colour(presets::selected(&list, &state).map_or(-1, |index| index as i32));
+        home.set_popup_has_temperature(presets::has_temperature(&state));
+        home.set_popup_has_colour(presets::has_colour(&state));
+        home.set_popup_can_save(can_save);
+        let (low, high) = presets::limits(&state);
+        let white = |kelvin: i64| theme::rgb(presets::rgb(&json!({"color_temp_kelvin": kelvin}), &state));
+        home.set_popup_warmest(white(low));
+        home.set_popup_middle(white((low + high) / 2));
+        home.set_popup_coolest(white(high));
+        let colours: Vec<_> = list.iter().map(|preset| theme::rgb(presets::rgb(preset, &state))).collect();
+        // A new list would drop a touch in progress.
+        if !home.get_popup_presets().iter().eq(colours.iter().copied()) {
+            home.set_popup_presets(ModelRc::new(VecModel::from(colours)));
+        }
     }
 
     fn show_art(&self, ui: &MainWindow, picture: &str) {
@@ -844,6 +1021,21 @@ impl App {
             }
         });
     }
+}
+
+/// The address as a QR code with the margin that scanners want, one pixel per square.
+fn qr_code(address: &str) -> Option<slint::Image> {
+    const MARGIN: usize = 4;
+    let code = qrcode::QrCode::new(address).ok().filter(|_| !address.is_empty())?;
+    let (width, squares) = (code.width(), code.to_colors());
+    let size = width + 2 * MARGIN;
+    let mut pixels = SharedPixelBuffer::<slint::Rgb8Pixel>::new(size as u32, size as u32);
+    for (index, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = ((index % size).wrapping_sub(MARGIN), (index / size).wrapping_sub(MARGIN));
+        let dark = x < width && y < width && squares[y * width + x] == qrcode::Color::Dark;
+        *pixel = if dark { [0; 3] } else { [255; 3] }.into();
+    }
+    Some(slint::Image::from_rgb8(pixels))
 }
 
 fn rows<T, R: Clone + 'static>(items: &[T], row: impl Fn(&T) -> R) -> ModelRc<R> {

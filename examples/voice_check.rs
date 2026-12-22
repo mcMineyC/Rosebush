@@ -4,56 +4,23 @@
 //! Everything plays into BlackHole, so the room stays quiet and is not recorded.
 #[path = "support/driver.rs"]
 mod driver;
+#[path = "support/helper.rs"]
+mod helper;
 #[path = "support/service.rs"]
 mod service;
 #[path = "support/mock.rs"]
 mod mock;
-use driver::{Step, act, after, play, shot, tap, until};
+use driver::{Step, act, after, play, shot, tap, to_the_end, until};
+use helper::Helper;
 use rosebud::{Voice, settings::Settings};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString};
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::Command;
+use std::sync::Arc;
 
 const PORT: u16 = 16053;
 const LOOPBACK: &str = "BlackHole 2ch";
 const TALK: (f32, f32) = (512., 560.);
-
-struct Client {
-    child: Child,
-    input: Mutex<ChildStdin>,
-    seen: Arc<Mutex<Vec<Value>>>,
-}
-
-impl Client {
-    fn start(key: &str) -> Self {
-        let python = std::env::var("PYTHON").unwrap_or_else(|_| "python3".into());
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/support/voice_client.py");
-        let mut child = Command::new(python).args([script, &PORT.to_string(), key]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        let (input, output) = (Mutex::new(child.stdin.take().unwrap()), child.stdout.take().unwrap());
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let list = seen.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(output).lines().map_while(Result::ok) {
-                println!("  client: {line}");
-                list.lock().unwrap().push(serde_json::from_str(&line).unwrap());
-            }
-        });
-        Self { child, input, seen }
-    }
-
-    fn send(&self, line: &str) {
-        writeln!(self.input.lock().unwrap(), "{line}").unwrap();
-    }
-
-    /// Removes and returns the first report that has all of these values.
-    fn take(&self, wanted: &Value) -> bool {
-        let mut seen = self.seen.lock().unwrap();
-        let found = seen.iter().position(|report| wanted.as_object().unwrap().iter().all(|(key, value)| report[key] == *value));
-        found.map(|index| seen.drain(..=index)).is_some()
-    }
-}
 
 /// Plays a file or speech into the loopback, as if someone spoke.
 fn speak(text: &'static str) {
@@ -73,7 +40,7 @@ fn speak(text: &'static str) {
 /// Taps the loopback in the open list of sound devices.
 fn choose(ui: &rosebud::MainWindow, names: &ModelRc<SharedString>) {
     let index = names.iter().position(|name| name == LOOPBACK).expect("the BlackHole 2ch device");
-    tap(ui, 700., 24. + 150. + 24. + 56. * (index + 1) as f32);
+    tap(ui, 700., 24. + 126. + 24. + 56. * (index + 1) as f32);
 }
 
 /// What the service has saved.
@@ -91,6 +58,7 @@ fn main() {
     unsafe { std::env::set_var("XDG_DATA_HOME", &data) };
     let mut settings = rosebush::settings::Settings::default();
     settings.voice.port = PORT;
+    settings.sendspin.enabled = false;
     // Stay out of sight of a real Home Assistant on this network.
     settings.voice.discoverable = false;
     // The check picks the real ones on the display.
@@ -103,7 +71,7 @@ fn main() {
 
     let ui = rosebud::create().unwrap();
     let app = rosebud::app::App::start(&ui).unwrap();
-    let client = Arc::new(Client::start(&settings.voice.key));
+    let client = Arc::new(Helper::start("voice_client.py", &[&PORT.to_string(), &settings.voice.key]));
 
     let send = |line: &'static str| {
         let client = client.clone();
@@ -134,7 +102,7 @@ fn main() {
         send("connect"),
         expect("plaintext is refused", json!({"event": "refused", "client": "plaintext"})),
         expect("a wrong key is refused", json!({"event": "refused", "client": "wrong-key", "kind": "InvalidEncryptionKeyAPIError"})),
-        expect("device", json!({"event": "device", "friendly": "Rosebush", "mac": mac, "features": 61, "entities": ["MediaPlayerInfo"]})),
+        expect("device", json!({"event": "device", "friendly": "Rosebush", "mac": mac, "features": 61, "entities": ["MediaPlayerInfo", "TextSensorInfo", "TextSensorInfo", "TextSensorInfo"]})),
         expect("wake words", json!({"event": "wake-words", "active": ["okay_nabu"]})),
         until("connected", |ui| ui.global::<Voice>().get_connected()),
         shot("voice-02-ready"),
@@ -142,12 +110,14 @@ fn main() {
         until("missing microphone", |ui| ui.global::<Voice>().get_note() == "There is no microphone called Unplugged"),
         act(|ui| tap(ui, 920., 46.)),
         act(|ui| tap(ui, 196., 244.)),
+        to_the_end(),
         shot("voice-11-sound"),
-        act(|ui| tap(ui, 880., 379.)),
+        after(600, |ui| tap(ui, 700., 370.)),
         until("microphones", |ui| ui.global::<Voice>().get_microphones().row_count() > 0),
         shot("voice-12-microphones"),
         act(|ui| choose(ui, &ui.global::<Voice>().get_microphones())),
-        act(|ui| tap(ui, 880., 472.)),
+        to_the_end(),
+        after(600, |ui| tap(ui, 700., 445.)),
         after(600, |ui| choose(ui, &ui.global::<Voice>().get_speakers())),
         act(|_| {
             let saved = saved();
@@ -241,7 +211,7 @@ fn main() {
         until("new wake word", |ui| ui.global::<Voice>().get_wake_phrase() == "Hey Jarvis"),
         act(|_| {
             let saved = saved();
-            assert_eq!((saved.wake_word.as_str(), saved.volume), ("hey_jarvis", 0.4));
+            assert_eq!((saved.wake_word.as_str(), saved.media_volume), ("hey_jarvis", 0.4));
         }),
         send("media UNMUTE"),
         after(1500, |_| speak("Hey Jarvis.")),
@@ -292,9 +262,7 @@ fn main() {
     play(&ui, steps);
     drop(app);
     drop(service);
-    if let Ok(mut client) = Arc::try_unwrap(client) {
-        let _ = client.child.kill();
-    }
+    drop(client);
     std::fs::remove_dir_all(data).unwrap();
 }
 
