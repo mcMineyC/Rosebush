@@ -297,8 +297,22 @@ fn main() {
         }),
         shot("10c-calendar-zoomed-in"),
         act(|ui| pinch(ui, 600., (100., 580.), (330., 350.))),
-        act(|ui| assert_eq!(ui.global::<Planner>().get_hour_height(), 40., "not smaller than that")),
+        act(|ui| assert_eq!(ui.global::<Planner>().get_hour_height(), 0., "the whole day fits")),
         shot("10c-calendar-zoomed-out"),
+        // The same for a week, on a crowded one.
+        act(|ui| {
+            let planner = ui.global::<Planner>();
+            planner.invoke_today_chosen();
+            planner.invoke_period_chosen(0);
+            planner.invoke_stepped(1);
+            let day = planner.get_days().iter().position(|day| day.number == "15").unwrap();
+            planner.invoke_day_chosen(day as i32);
+        }),
+        until("a crowded day", |ui| planned(ui, "Theatre")),
+        shot("10c-calendar-crowded-day-zoomed-out"),
+        act(|ui| ui.global::<Planner>().invoke_period_chosen(1)),
+        act(|ui| pinch(ui, 600., (190., 570.), (370., 390.))),
+        shot("10c-calendar-week-zoomed-out"),
         // Back to the usual height for the steps that follow.
         act(|ui| ui.global::<Planner>().set_hour_height(60.)),
         act(|ui| tap(ui, 538., 44.)),

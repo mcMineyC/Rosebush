@@ -92,13 +92,15 @@ component HourBlock inherits Rectangle {
     // The time goes below the title, or beside it where only the width allows that.
     property <bool> detailed: root.height >= 50px;
     property <bool> beside: !root.detailed && root.width >= 420px;
-    border-radius: 8px;
+    // Short events have little room when zoomed out.
+    property <length> room: max(8px, root.height - 2px);
+    border-radius: min(8px, root.height / 3);
     clip: true;
     background: CalendarColours.event(root.block.event.calendar, root.block.event.over);
     accessible-role: text;
     accessible-label: root.block.event.title + ", " + root.block.event.detail;
-    Label { x: 8px; y: root.detailed ? 6px : (root.height - self.height) / 2; width: root.beside ? root.width / 2 - 12px : root.width - 12px; text: root.block.event.title; size: 16px; weight: Theme.medium; color: root.foreground; }
-    if root.beside: Label { x: root.width / 2; width: root.width / 2 - 12px; horizontal-alignment: right; text: root.block.event.detail; size: 14px; color: root.foreground; }
+    Label { x: 8px; y: root.detailed ? 6px : (root.height - self.height) / 2; width: root.beside ? root.width / 2 - 12px : root.width - 12px; text: root.block.event.title; size: min(16px, root.room); weight: Theme.medium; color: root.foreground; }
+    if root.beside: Label { x: root.width / 2; width: root.width / 2 - 12px; horizontal-alignment: right; text: root.block.event.detail; size: min(14px, root.room); color: root.foreground; }
     if root.detailed: Label { x: 8px; y: 27px; width: root.width - 12px; text: root.block.event.detail; size: 14px; color: root.foreground; }
 }
 
@@ -106,7 +108,9 @@ component HourGrid {
     // The heading of a column shows its day in full.
     in property <bool> headings;
     property <length> gutter: 64px;
-    property <length> hour: Planner.hour-height;
+    // Zoomed out all the way, the whole day fits.
+    property <length> smallest-hour: (root.height - root.heading-height - root.all-day-height) / 24;
+    property <length> hour: max(root.smallest-hour, Planner.hour-height);
     property <length> column-width: (root.width - root.gutter) / max(1, Planner.days.length);
     property <length> heading-height: root.headings ? 68px : 0px;
     property <length> all-day-height: Planner.all-day-rows > 0 ? Planner.all-day-rows * 20px + 6px : 0px;
@@ -140,7 +144,9 @@ component HourGrid {
             }
             updated => {
                 // Slint multiplies steps that are meant to be added up, so `scale` is e to the power of their sum.
-                Planner.hour-height = clamp(self.hour-before * (1 + self.scale.ln()), 40px, 240px);
+                Planner.hour-height = min(self.hour-before * (1 + self.scale.ln()), 240px);
+                // Days with all-day events have less room for the hours, and still show all of them.
+                if Planner.hour-height <= root.smallest-hour { Planner.hour-height = 0px; }
                 list.content-y = clamp(self.center.y - self.held * root.hour, list.height - 24 * root.hour, 0px);
             }
 
@@ -152,7 +158,7 @@ component HourGrid {
                 for label[i] in Planner.hours: Rectangle {
                     x: 0; y: i * root.hour; width: list.width; height: 1px;
                     background: i == 0 ? transparent : MaterialPalette.outline_variant.with-alpha(50%);
-                    Label { x: 0; y: 6px; width: root.gutter - 8px; horizontal-alignment: right; text: label; size: 14px; color: MaterialPalette.on_surface_variant; }
+                    Label { x: 0; y: min(6px, (root.hour - self.height) / 2); width: root.gutter - 8px; horizontal-alignment: right; text: label; size: 14px; color: MaterialPalette.on_surface_variant; }
                 }
                 for day[i] in Planner.days: Rectangle {
                     x: root.gutter + i * root.column-width; y: 0; width: 1px; height: 24 * root.hour;
