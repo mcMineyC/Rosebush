@@ -30,6 +30,8 @@ dashboard, or all of them if the dashboard has none. Tap a day to open it.
 Pinch the hours of a week or day to zoom.
 Weeks start on Sunday unless Settings, Display says Monday.
 
+After two minutes without a touch the display returns to the For you page. Change that in Settings, Display.
+
 Home control shows the dashboard chosen in Settings, Network, and nothing else. Each section is one group.
 Two `custom:material-slider-card` in a section share one place. Icons come from the card, then the entity,
 then Home Assistant's own rules; `mdi:` and Material Symbols (`m3of:` and the like) are built in.
@@ -57,7 +59,7 @@ working Assist pipeline with speech-to-text and text-to-speech.
 2. Or by hand: in Home Assistant, open Settings, Devices & services, add the discovered ESPHome device
    "Rosebush" (or ESPHome with this device's address and port 6053) and enter the key from the same page.
 3. Say the wake word and go straight on with your request; no sound plays in between. Or tap the talk
-   button and speak after the sound. Tap the card to stop.
+   button on the For you page and speak after the sound. Tap the card to stop.
 
 Wake words are detected on the device; sound goes to Home Assistant only after one, or after a tap.
 Replies, announcements, timers, follow-up questions and a media player work too. There is no echo

@@ -377,8 +377,11 @@ fn main() {
         // The service crashes and comes back. The display stays up and connects again.
         act(move |_| drop(crashing.take())),
         act(|ui| ui.global::<Voice>().set_enabled(true)),
+        // Only the first page has the talk button.
+        act(|ui| ui.set_page(0)),
         after(500, |ui| tap(ui, 512., 560.)),
         until("no service", |ui| ui.global::<Alerts>().get_banner_title() == "Sound and voice are not running"),
+        act(|ui| ui.set_page(3)),
         shot("13b-no-service"),
         act(move |_| *service.borrow_mut() = Some(service::Service::start())),
         until("connected again", |ui| !ui.global::<Voice>().get_enabled()),
@@ -400,9 +403,36 @@ fn main() {
         after(30, |ui| mv(ui, 640., 380.)),
         after(30, |ui| mv(ui, 640., 300.)),
         after(200, |ui| up(ui, 640., 300.)),
-        after(800, |ui| tap(ui, 934., 512.)),
-        act(|_| assert!(Settings::load().unwrap().week_starts_on_monday)),
+        after(800, |ui| tap(ui, 934., 419.)),
+        act(|ui| tap(ui, 874., 512.)),
+        act(|_| {
+            let saved = Settings::load().unwrap();
+            assert_eq!((saved.week_starts_on_monday, saved.return_after_minutes), (true, 5));
+        }),
         shot("14-display-settings"),
+        // A touch or a key starts the count again. Without one, everything closes and the first page returns.
+        act(|ui| ui.set_idle_seconds(290)),
+        act(|ui| tap(ui, 600., 60.)),
+        act(|ui| assert!(ui.get_idle_seconds() < 5, "a touch counts")),
+        act(|ui| {
+            ui.set_idle_seconds(290);
+            // The same place again.
+            tap(ui, 600., 60.);
+        }),
+        act(|ui| assert!(ui.get_idle_seconds() < 5, "so does another in the same place")),
+        act(|ui| {
+            ui.set_page(3);
+            ui.global::<Planner>().invoke_opened();
+            ui.global::<Planner>().set_open(true);
+            ui.global::<Setup>().set_return_after(0);
+            ui.set_idle_seconds(299);
+        }),
+        after(2500, |ui| assert_eq!(ui.get_page(), 3, "never")),
+        act(|ui| ui.global::<Setup>().set_return_after(5)),
+        act(|ui| ui.set_idle_seconds(298)),
+        until("the first page", |ui| ui.get_page() == 0),
+        act(|ui| assert!(!ui.global::<Setup>().get_open() && !ui.global::<Planner>().get_open(), "nothing covers it")),
+        act(|ui| ui.global::<Setup>().set_open(true)),
         // Another category and back starts at the top again.
         act(|ui| tap(ui, 196., 244.)),
         act(|ui| tap(ui, 196., 174.)),

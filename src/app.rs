@@ -240,6 +240,7 @@ impl App {
         setup.set_dashboard(settings.dashboard_path.as_str().into());
         setup.set_use_24_hour(settings.use_24_hour_mode);
         setup.set_monday_first(settings.week_starts_on_monday);
+        setup.set_return_after(settings.return_after_minutes.min(24 * 60) as i32);
         setup.set_dark(settings.dark_mode);
         setup.set_seed(settings.theme_seed.as_str().into());
         setup.set_browser_mod(settings.browser_mod_enabled);
@@ -285,6 +286,7 @@ impl App {
             settings.dashboard_path = setup.get_dashboard().into();
             settings.use_24_hour_mode = setup.get_use_24_hour();
             settings.week_starts_on_monday = setup.get_monday_first();
+            settings.return_after_minutes = setup.get_return_after().max(0) as u32;
             settings.dark_mode = setup.get_dark();
             settings.theme_seed = setup.get_seed().into();
             settings.browser_mod_enabled = setup.get_browser_mod();

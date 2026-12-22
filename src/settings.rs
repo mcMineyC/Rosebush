@@ -18,6 +18,8 @@ pub struct Settings {
     pub use_24_hour_mode: bool,
     /// Otherwise weeks start on Sunday.
     pub week_starts_on_monday: bool,
+    /// Minutes without a touch until the display goes back to its first page. 0 for never.
+    pub return_after_minutes: u32,
     pub do_not_disturb: bool,
     pub device_brightness: f32,
     pub entities: Entities,
@@ -51,6 +53,7 @@ impl Default for Settings {
             log_level: "info".into(),
             use_24_hour_mode: false,
             week_starts_on_monday: false,
+            return_after_minutes: 2,
             do_not_disturb: false,
             device_brightness: 100.0,
             entities: Entities::default(),
