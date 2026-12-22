@@ -103,15 +103,32 @@ export global Home {
     in-out property <string> popup-name;
     in-out property <bool> popup-on;
     in-out property <float> popup-level;
+    // Its colour presets from Home Assistant, and which one it shows, or -1.
+    in-out property <[color]> popup-presets: [#ff890e, #ffc58f, #ffe4ce, #fffefa, #7facff, #d796ff, #ff9ef3, #ff6e54];
     in-out property <int> popup-colour: 1;
     in-out property <bool> popup-has-temperature: true;
     in-out property <bool> popup-has-colour: true;
+    // Whether Home Assistant can keep more presets for it.
+    in-out property <bool> popup-can-save: true;
+    // Choosing the colour of a new preset.
+    in-out property <bool> popup-picking;
+    in-out property <bool> popup-has-pick;
+    in-out property <color> popup-picked;
+    in-out property <color> popup-warmest: #ff890e;
+    in-out property <color> popup-middle: #ffd9b5;
+    in-out property <color> popup-coolest: #fffefa;
 
     // Requests to the app. Use the functions below, which also update the screen at once.
     callback popup-opened();
     callback request-switch(string, bool);
     callback request-level(string, float);
     callback request-colour(string, int);
+    callback picker-opened();
+    // Hue in degrees and saturation in percent.
+    callback request-pick-colour(float, float);
+    // From 0, warmest, to 1.
+    callback request-pick-temperature(float);
+    callback request-save-preset();
     callback request-temperature(string, int);
     callback request-routine(int);
     callback request-tile(string);
@@ -122,6 +139,7 @@ export global Home {
         root.popup-name = name;
         root.popup-on = on;
         root.popup-level = level;
+        root.popup-picking = false;
         root.popup-opened();
         root.show-light-controls = true;
     }
@@ -140,6 +158,14 @@ export global Home {
         root.popup-colour = colour;
         root.popup-on = true;
         root.request-colour(entity, colour);
+    }
+    public function open-picker() {
+        root.popup-picking = true;
+        root.picker-opened();
+    }
+    public function save-preset() {
+        root.popup-picking = false;
+        root.request-save-preset();
     }
     public function set-temperature(target: int) {
         root.target-temperature = target;
@@ -202,6 +228,21 @@ export global Player {
     in-out property <bool> has-art;
     in-out property <image> art;
 
+    // Colours that suit the music, if the player knows any.
+    in-out property <bool> tinted;
+    in-out property <color> background;
+    in-out property <color> foreground;
+    // The stand-in for missing album art.
+    in-out property <color> cover-start: #8a6d8f;
+    in-out property <color> cover-middle: #d98a7c;
+    in-out property <color> cover-end: #4b3f7a;
+
+    // This display as a Sendspin player. `server` is the connected one, or empty.
+    in-out property <bool> sendspin: true;
+    in-out property <string> server;
+    in-out property <float> speaker-delay;
+    callback changed-setting();
+
     callback request-play-pause();
     callback request-next();
     callback request-previous();
@@ -216,6 +257,24 @@ export global Player {
     public pure function clock-text(seconds: float) -> string {
         floor(seconds / 60) + ":" + (mod(floor(seconds), 60) < 10 ? "0" : "") + mod(floor(seconds), 60)
     }
+}
+
+// How loud each kind of sound is, in percent, and the notification sound.
+export global Sounds {
+    in-out property <float> media: 70;
+    in-out property <float> assistant: 70;
+    in-out property <float> notification: 70;
+    // The name of the uploaded sound, or empty for the built-in one.
+    in-out property <string> own-sound;
+
+    // The page where a phone can upload a sound. The address is empty while it is closed.
+    in-out property <string> upload-address;
+    in-out property <string> upload-problem;
+    in-out property <image> code;
+
+    callback changed-volume();
+    callback upload(bool);
+    callback reset-sound();
 }
 
 export struct NotificationRow { title: string, message: string, age: string, unread: bool }

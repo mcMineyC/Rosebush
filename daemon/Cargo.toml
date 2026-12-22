@@ -11,10 +11,14 @@ cpal = "0.18.2"
 log = "0.4"
 mdns-sd = "0.23.1"
 micro-wakeword = { version = "=0.1.3", default-features = false }
+parking_lot = "0.12"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
-rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "mp3", "wav", "vorbis"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback", "flac", "mp3", "wav", "vorbis", "mp4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The release on crates.io (0.4.0) lacks the encryption that current servers expect.
+sendspin = { git = "https://github.com/Sendspin/sendspin-rs", rev = "18dc94f908b044e17bebaf0d96bbbbf1a5b43a9b" }
 snow = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tiny_http = "0.12"
 uuid = { version = "1", features = ["v4"] }

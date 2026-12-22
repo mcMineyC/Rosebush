@@ -14,6 +14,8 @@ pub const TOKEN: &str = "mock-token";
 #[derive(Default)]
 struct Home {
     states: BTreeMap<String, Value>,
+    /// The entity registry's options for lights.
+    light_options: BTreeMap<String, Value>,
     calls: Vec<(String, Value)>,
     /// Everything ever sent to subscribers; each connection remembers how far it got.
     events: Vec<Value>,
@@ -35,7 +37,7 @@ impl Mock {
     pub fn start(port: u16) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let mock = Self { home: Arc::new(Mutex::new(Home { states: states(), accept: true, ..Default::default() })), logins: Arc::default(), url };
+        let mock = Self { home: Arc::new(Mutex::new(Home { states: states(), light_options: light_options(), accept: true, ..Default::default() })), logins: Arc::default(), url };
         let server = mock.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -65,6 +67,10 @@ impl Mock {
     /// Changes an entity the way a wall switch would.
     pub fn change(&self, entity: &str, change: impl FnOnce(&mut Value)) {
         self.home.lock().unwrap().change(entity, change);
+    }
+    /// Changes the presets the way Home Assistant's app would.
+    pub fn save_presets(&self, light: &str, options: Value) {
+        self.home.lock().unwrap().save_presets(light, options);
     }
     pub fn browser_mod(&self, message: &str) {
         self.home.lock().unwrap().events.push(json!({"command": "notification", "message": message}));
@@ -145,6 +151,23 @@ impl Mock {
                     "climate": {"_": {"default": "mdi:thermostat"}},
                     "weather": {"_": {"default": "mdi:weather-partly-cloudy"}},
                 }})),
+                "config/entity_registry/get_entries" => {
+                    let home = self.home.lock().unwrap();
+                    let entry = |entity: &str| home.light_options.get(entity).map(|options| json!({"entity_id": entity, "options": {"light": options}, "platform": "mock"}));
+                    Ok(message["entity_ids"].as_array().unwrap().iter().filter_map(Value::as_str).map(|entity| (entity.to_owned(), json!(entry(entity)))).collect())
+                }
+                "config/entity_registry/update" => {
+                    let mut home = self.home.lock().unwrap();
+                    if home.refuse_services {
+                        Err("Unauthorized")
+                    } else {
+                        let mut data = message.clone();
+                        data.as_object_mut().unwrap().retain(|name, _| name != "id" && name != "type");
+                        home.calls.push(("registry.update".into(), data));
+                        home.save_presets(message["entity_id"].as_str().unwrap(), message["options"].clone());
+                        Ok(json!({"entity_entry": {}}))
+                    }
+                }
                 "lovelace/dashboards/list" => Ok(json!([{"url_path": "energy-wall", "title": "Energy"}])),
                 "browser_mod/connect" => {
                     browser_id = id.clone();
@@ -261,6 +284,11 @@ impl Mock {
 }
 
 impl Home {
+    fn save_presets(&mut self, light: &str, options: Value) {
+        self.light_options.insert(light.to_owned(), options);
+        self.events.push(json!({"event_type": "entity_registry_updated", "data": {"action": "update", "entity_id": light, "changes": {"options": {}}}}));
+    }
+
     fn change(&mut self, entity: &str, change: impl FnOnce(&mut Value)) {
         let Some(state) = self.states.get_mut(entity) else { return };
         let old = state.clone();
@@ -276,7 +304,7 @@ impl Home {
             self.change(entity, |state| {
                 let on = state["state"] == "on";
                 let attributes = state["attributes"].as_object_mut().unwrap();
-                for name in ["temperature", "volume_level", "color_temp_kelvin", "rgb_color"] {
+                for name in ["temperature", "volume_level", "color_temp_kelvin", "rgb_color", "hs_color"] {
                     if let Some(value) = data.get(name) {
                         attributes.insert(name.into(), value.clone());
                     }
@@ -284,8 +312,14 @@ impl Home {
                 if let Some(percent) = data["brightness_pct"].as_f64() {
                     attributes.insert("brightness".into(), json!((percent * 2.55).round()));
                 }
-                if data.get("rgb_color").is_some() {
-                    attributes.insert("color_mode".into(), "rgb".into());
+                for (name, mode) in [("rgb_color", "rgb"), ("hs_color", "hs"), ("color_temp_kelvin", "color_temp")] {
+                    if data.get(name).is_some() {
+                        attributes.insert("color_mode".into(), mode.into());
+                    }
+                }
+                if data.get("hs_color").is_some() {
+                    // The only one that the check picks.
+                    attributes.insert("rgb_color".into(), json!([159, 255, 64]));
                 }
                 if service == "media_player.media_next_track" {
                     attributes.insert("media_title".into(), "Second Song".into());
@@ -311,6 +345,11 @@ impl Home {
     }
 }
 
+fn light_options() -> BTreeMap<String, Value> {
+    let bed = json!({"other": true, "favorite_colors": [{"color_temp_kelvin": 2700}, {"rgb_color": [255, 80, 130]}]});
+    [("light.bed".to_owned(), bed), ("light.desk".to_owned(), Value::Null)].into()
+}
+
 fn states() -> BTreeMap<String, Value> {
     let updated = chrono::Utc::now().to_rfc3339();
     let alarm = (chrono::Utc::now() + chrono::TimeDelta::hours(9)).to_rfc3339();
@@ -318,6 +357,7 @@ fn states() -> BTreeMap<String, Value> {
     [
         ("light.bed", "on", json!({"friendly_name": "Bed", "brightness": 128, "supported_color_modes": colour, "color_mode": "color_temp", "color_temp_kelvin": 2700, "min_color_temp_kelvin": 2200, "max_color_temp_kelvin": 6500})),
         ("light.desk", "off", json!({"friendly_name": "Desk", "supported_color_modes": ["brightness"]})),
+        ("light.strip", "on", json!({"friendly_name": "Strip", "supported_color_modes": ["hs"], "color_mode": "hs", "hs_color": [10, 90], "rgb_color": [255, 64, 25]})),
         ("light.shed", "unavailable", json!({"friendly_name": "Shed"})),
         ("switch.grill", "off", json!({"friendly_name": "Grill light", "device_class": "outlet"})),
         ("switch.chargers", "on", json!({"friendly_name": "Desk chargers"})),

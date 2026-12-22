@@ -14,7 +14,7 @@ import tempfile
 import threading
 
 from aioesphomeapi import APIClient, APIConnectionError, InvalidEncryptionKeyAPIError
-from aioesphomeapi import MediaPlayerCommand
+from aioesphomeapi import MediaPlayerCommand, TextSensorState
 from aioesphomeapi import VoiceAssistantEventType as Event
 from aioesphomeapi import VoiceAssistantTimerEventType as Timer
 
@@ -75,7 +75,8 @@ async def main():
     entities, _ = await client.list_entities_services()
     say("device", name=info.name, friendly=info.friendly_name, mac=info.mac_address,
         features=info.voice_assistant_feature_flags, entities=[type(e).__name__ for e in entities])
-    client.subscribe_states(lambda s: say("media", state=int(s.state), volume=round(s.volume, 2), muted=s.muted))
+    client.subscribe_states(lambda s: say("text", key=s.key, text=s.state) if isinstance(s, TextSensorState)
+                            else say("media", state=int(s.state), volume=round(s.volume, 2), muted=s.muted))
 
     sound = bytearray()
 
@@ -106,7 +107,7 @@ async def main():
         if command == "sound":
             say("sound", bytes=len(sound), loudness=loudness(sound), speech=speech(sound))
         elif command == "record":
-            asyncio.create_task(record())
+            asyncio.create_task(record(argument or "0.8"))
         elif command == "hear":
             send(Event.VOICE_ASSISTANT_RUN_START, {})
             send(Event.VOICE_ASSISTANT_STT_START, None)
@@ -143,10 +144,10 @@ async def main():
             unsubscribe()
 
 
-async def record():
-    """Reports what the speaker plays: how loud it is and the pitch of its tone."""
+async def record(seconds):
+    """Reports what the speaker plays for so long: how loud it is and the pitch of its tone."""
     ffmpeg = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-loglevel", "error", "-f", "avfoundation", "-i", ":BlackHole 2ch", "-t", "0.8",
+        "ffmpeg", "-loglevel", "error", "-f", "avfoundation", "-i", ":BlackHole 2ch", "-t", seconds,
         "-ar", "16000", "-ac", "1", "-f", "s16le", "-", stdout=asyncio.subprocess.PIPE, stdin=asyncio.subprocess.DEVNULL)
     sound, _ = await ffmpeg.communicate()
     samples = struct.unpack(f"<{len(sound) // 2}h", sound)

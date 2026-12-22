@@ -21,15 +21,28 @@ pub enum Request {
     /// The address that this display uses for Home Assistant.
     HomeAssistant { address: String },
     LogLevel { level: String },
+    SetPlayer(PlayerChoices),
+    SetVolumes(Volumes),
+    /// Plays the notification sound.
+    Chime,
+    /// Opens or closes the page where a phone can upload a notification sound. Answered with `Event::Upload`.
+    Upload { open: bool },
+    /// Goes back to the built-in notification sound.
+    ResetSound,
+    /// For whatever plays in the Sendspin group of this display.
+    Playback { command: PlaybackCommand },
 }
 
-/// From the service to the display. A new connection first gets `Settings`, `Voice` and recent `Log` lines.
+/// From the service to the display. A new connection first gets `Settings`, `Voice`, `Playback` and recent `Log` lines.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Event {
     Settings(ServiceSettings),
     Voice(VoiceState),
+    Playback(PlaybackState),
     Devices { microphones: Vec<String>, speakers: Vec<String> },
+    /// The address of the upload page, or empty when it is closed. `problem` says why it could not open.
+    Upload { address: String, problem: String },
     Notification { title: String, message: String },
     /// `time` is in seconds since 1970.
     Log { time: i64, level: String, text: String },
@@ -58,6 +71,91 @@ pub struct ServiceSettings {
     pub key: String,
     pub notification_port: u16,
     pub notification_token: String,
+    #[serde(default)]
+    pub player: PlayerChoices,
+    #[serde(default)]
+    pub volumes: Volumes,
+    /// The name of the uploaded notification sound, or empty for the built-in one.
+    #[serde(default)]
+    pub notification_sound: String,
+}
+
+/// How loud each kind of sound is, in percent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Volumes {
+    /// Music: Sendspin, and what Home Assistant plays on this display.
+    pub media: u8,
+    /// Replies, announcements and timers.
+    pub assistant: u8,
+    pub notification: u8,
+}
+
+/// The Sendspin player, as someone can set it on the display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlayerChoices {
+    pub enabled: bool,
+    /// How much later than the sound output the speaker is heard, in milliseconds.
+    pub delay: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlaybackCommand {
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Previous,
+    /// Seconds from the start of the track.
+    Seek(f32),
+}
+
+/// What plays through Sendspin.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlaybackState {
+    /// The name of the connected server, or empty.
+    pub server: String,
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    /// Seconds into the track at the moment `measured`, in milliseconds since 1970.
+    pub position: f64,
+    pub measured: i64,
+    /// Track seconds per second.
+    pub speed: f64,
+    /// In seconds; 0 if unknown or endless.
+    pub length: f64,
+    pub muted: bool,
+    pub colours: Colours,
+}
+
+impl PlaybackState {
+    /// Whether a track is there, playing or paused.
+    pub fn has_track(&self) -> bool {
+        self.playing || !self.title.is_empty()
+    }
+
+    /// Seconds into the track at `now`, in milliseconds since 1970.
+    pub fn position_at(&self, now: i64) -> f64 {
+        let position = if self.playing { self.position + (now - self.measured) as f64 / 1000. * self.speed } else { self.position };
+        position.clamp(0., if self.length > 0. { self.length } else { f64::MAX })
+    }
+}
+
+/// Red, green and blue.
+pub type Rgb = [u8; 3];
+
+/// Colours that suit the music. The server guarantees readable contrast between a background
+/// and white (dark) or black (light) text, and between a background and its `on` colour.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Colours {
+    pub background_dark: Option<Rgb>,
+    pub background_light: Option<Rgb>,
+    pub on_dark: Option<Rgb>,
+    pub on_light: Option<Rgb>,
+    pub primary: Option<Rgb>,
+    pub accent: Option<Rgb>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -145,7 +243,21 @@ mod tests {
         let line = to_line(&Event::Voice(state.clone()));
         assert_eq!(line.matches('\n').count(), 1);
         assert_eq!(from_line::<Event>(&line).unwrap(), Event::Voice(state));
+        for command in [PlaybackCommand::Pause, PlaybackCommand::Seek(12.5)] {
+            let request = Request::Playback { command };
+            assert_eq!(from_line::<Request>(&to_line(&request)).unwrap(), request);
+        }
         assert_eq!(to_line(&Request::Tap), "{\"type\":\"tap\"}\n");
         assert!(from_line::<Request>("{\"type\":\"unheard-of\"}").is_err());
+    }
+
+    #[test]
+    fn position_runs_on_while_playing_and_stops_at_the_end() {
+        let mut state = PlaybackState { playing: true, position: 10., measured: 1000, speed: 1., length: 60., ..Default::default() };
+        assert_eq!((state.position_at(6000), state.position_at(100_000)), (15., 60.));
+        state.length = 0.;
+        assert_eq!(state.position_at(101_000), 110.);
+        state.playing = false;
+        assert_eq!(state.position_at(101_000), 10.);
     }
 }

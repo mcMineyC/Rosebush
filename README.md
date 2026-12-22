@@ -13,7 +13,9 @@ Needs a current Rust (`rustup update`).
 
 - Drag across a light or brightness card to set the level.
 - Tap the light card to switch it on or off.
-- Hold the light card for colour and temperature.
+- Hold the light card for its colour presets. They are the favourite colours that Home Assistant keeps for that
+  light. "+" picks a new colour and saves it there, which needs an administrator's access token. Change or
+  delete them in Home Assistant.
 
 ## Connect Home Assistant
 
@@ -64,7 +66,33 @@ cancellation, so the wake word is hard to hear over loud music from the same spe
 
 To use a microphone or speaker other than the default, open Settings, Sound.
 
+## Music
+
+Rosebush is a [Sendspin](https://www.sendspin-audio.com) player. Servers such as Music Assistant find it and play
+to it in sync with other rooms, through the speaker chosen in Settings, Sound (at first the system's default).
+The server may ask you to allow a player that is not paired.
+
+- The Media page shows the track in the colours that the server sends, and its buttons control the group.
+  It shows the player from Home Assistant when that one plays and this display does not.
+- Music goes down while you talk with the assistant, and during announcements, timers and notifications.
+- In Home Assistant, the ESPHome device's media player shows whether music plays, and the media volume. The
+  sensors "Media title", "Media artist" and "Media album" name the track.
+- Settings, Sound, Sendspin turns the player off, and sets a delay for speakers that play late.
+
+Pairing is not supported yet: any device on your network can play here while the player is on.
+
+## Volumes
+
+Settings, Sound has one volume each for media (Sendspin, and what Home Assistant plays here), the assistant
+(replies, announcements, timers) and notifications. Home Assistant's media player changes the one for media.
+
 ## Notifications
+
+They play a sound unless Do Not Disturb is on or someone talks with the assistant. For a sound of your own,
+open Settings, Sound, Notification sound and scan the code with a phone on the same network. The page behind
+it takes an MP3, M4A, WAV, FLAC or OGG file. It has a new secret address every time, and closes after
+the upload, when you leave that screen, or after ten minutes. It uses plain HTTP.
+
 
 `custom_components/nesthub_notify` is an integration for Home Assistant. Copy it into Home Assistant's
 `custom_components` folder, restart, and add NestHub Notify with the port and token from Settings, Notifications.
@@ -80,7 +108,7 @@ It runs full screen without a desktop and starts at boot, as the services `roseb
 
 - Enter the Home Assistant token over SSH: `rosebud configure`, then `sudo systemctl restart rosebud`
 - List sound devices: `arecord -l` and `aplay -l`
-- Ports to allow: 6053 (voice) and 8124 (notifications)
+- Ports to allow: 6053 (voice), 8124 (notifications), 8125 (uploading a sound) and 8928 (Sendspin)
 - Logs: `journalctl -u rosebud -u rosebush -f`
 - Get the text console back: `sudo systemctl disable --now rosebud && sudo systemctl start getty@tty1`
 - Wrong resolution: add `video=HDMI-A-1:1024x600M@60` to the single line in `/boot/firmware/cmdline.txt`, then reboot.
@@ -104,7 +132,8 @@ A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
 - `ui/state.slint`: all shared values. `src/app.rs` fills them in.
 - `src/home_assistant.rs`, `src/sync.rs`, `src/model.rs`: the connection to Home Assistant and what the screen shows of it.
 - `daemon/`: `rosebush`, everything with sound or a network port of its own: microphone, speaker, wake word,
-  voice satellite with timers and media player (`daemon/src/voice/`), and the notification receiver.
+  voice satellite with timers and media player (`daemon/src/voice/`),
+  the Sendspin player (`daemon/src/sendspin.rs`), the upload page (`daemon/src/upload.rs`), and the notification receiver.
   It runs without the display and keeps its settings in `daemon.json` beside `settings.json`. Sounds and wake words are in `assets/voice/`, with their licences.
 - `ui/calendar.slint`: the calendar card.
 - `src/icons.rs`, `assets/icons/`: icon names and fonts, with the licence.
@@ -121,7 +150,10 @@ These open a window and touch it by themselves. Leave it alone meanwhile.
     cargo run --example ui_check -- screenshots
     cargo run --example e2e_check -- screenshots
     PYTHON=<python with aioesphomeapi> cargo run --example voice_check -- screenshots
+    PYTHON=<python with aioesphomeapi and aiosendspin[server]> cargo run --example sendspin_check -- screenshots
 
 - `ui_check` uses sample data, `e2e_check` a stand-in Home Assistant.
 - `voice_check` uses Home Assistant's own ESPHome library as the other side. It needs macOS, ffmpeg and
   [BlackHole 2ch](https://existential.audio/blackhole/).
+- `sendspin_check` uses Music Assistant's Sendspin library as the server and needs the same things.
+  Do not run it together with `voice_check`: both play into BlackHole.

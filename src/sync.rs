@@ -3,12 +3,14 @@ use crate::clock;
 use crate::home_assistant::{Card, Client, Error, Session, parse_badges, parse_dashboard};
 use crate::model::{Connection, IconRules, Model};
 use crate::planner::month_range;
+use crate::presets;
 use crate::settings::Settings;
 use crate::{Backend, MainWindow};
 use chrono::NaiveDate;
 use crate::visibility;
 use serde_json::{Value, json};
 use slint::ComponentHandle;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -101,11 +103,16 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
     if let Err(error) = session.call(json!({"type": "subscribe_events", "event_type": "lovelace_updated"}))? {
         log::warn!("Dashboard edits will not show until the next connection: {error}");
     }
+    if let Err(error) = session.call(json!({"type": "subscribe_events", "event_type": "entity_registry_updated"}))? {
+        log::warn!("New light presets will not show until the next connection: {error}");
+    }
     // Cards can be for some users only.
     let user = session.call(json!({"type": "auth/current_user"}))?.unwrap_or_default();
     let states = session.call(json!({"type": "get_states"}))??;
     let (cards, badges) = fetch_cards(&mut session, &settings.dashboard_path)?;
     let icons = fetch_icons(&mut session)?;
+    let lights: Vec<_> = states.as_array().into_iter().flatten().filter_map(|state| state["entity_id"].as_str()).filter(|entity| entity.starts_with("light.")).collect();
+    let light_options = fetch_light_options(&mut session, &lights)?;
     let mut dashboards = vec![("Overview".to_owned(), "lovelace".to_owned())];
     match session.call(json!({"type": "lovelace/dashboards/list"}))? {
         Ok(list) => dashboards.extend(list.as_array().into_iter().flatten().filter_map(|dashboard| {
@@ -123,6 +130,7 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
         }
         model.states = states.as_array().into_iter().flatten().filter_map(|state| Some((state["entity_id"].as_str()?.to_owned(), state.clone()))).collect();
         (model.cards, model.badges, model.icons) = (cards, badges, icons);
+        model.light_options = light_options;
         model.dashboards = dashboards;
         model.user = user["id"].as_str().unwrap_or_default().to_owned();
         model.connection = Connection::Connected;
@@ -148,6 +156,18 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
                     calendars_at = Instant::now().checked_sub(CALENDARS_EVERY - CALENDARS_SETTLE).unwrap_or(calendars_at);
                 }
                 shared.refresh();
+            } else if event["event_type"] == "entity_registry_updated" {
+                if let Some(light) = event["data"]["entity_id"].as_str().filter(|entity| entity.starts_with("light.")) {
+                    session.poll_quickly(false)?;
+                    let options = fetch_light_options(&mut session, &[light])?;
+                    session.poll_quickly(true)?;
+                    {
+                        let mut model = shared.model();
+                        model.light_options.remove(light);
+                        model.light_options.extend(options);
+                    }
+                    shared.refresh();
+                }
             } else if event["event_type"] == "lovelace_updated" {
                 session.poll_quickly(false)?;
                 let (cards, badges) = fetch_cards(&mut session, &settings.dashboard_path)?;
@@ -211,6 +231,54 @@ fn fetch_cards(session: &mut Session, path: &str) -> Result<(Vec<Card>, Vec<Valu
             Default::default()
         }
     })
+}
+
+/// The registry's options for these lights. Those that it does not know are missing from the result.
+fn fetch_light_options(session: &mut Session, lights: &[&str]) -> Result<HashMap<String, Value>, String> {
+    if lights.is_empty() {
+        return Ok(HashMap::new());
+    }
+    Ok(match session.call(json!({"type": "config/entity_registry/get_entries", "entity_ids": lights}))? {
+        Ok(entries) => {
+            let known = entries.as_object().into_iter().flatten().filter(|(_, entry)| entry.is_object());
+            known.map(|(entity, entry)| (entity.clone(), entry["options"][presets::DOMAIN].clone())).collect()
+        }
+        Err(error) => {
+            log::warn!("Could not fetch the light presets: {error}");
+            HashMap::new()
+        }
+    })
+}
+
+/// Adds a colour to the presets that Home Assistant keeps for this light.
+pub fn save_preset(shared: &Arc<Shared>, settings: Settings, light: String, preset: Value) {
+    let shared = shared.clone();
+    thread::spawn(move || {
+        let save = || -> Result<(), String> {
+            let client = Client::new(&settings.home_assistant_url, &settings.home_assistant_token)?;
+            let mut session = Session::open(&client).map_err(|error| error.to_string())?;
+            // Someone may have changed the list elsewhere just now.
+            let known = fetch_light_options(&mut session, &[&light])?.remove(&light);
+            let mut options = known.ok_or("Home Assistant cannot keep presets for this light.")?;
+            let mut list = presets::list(Some(&options), shared.model().states.get(&light).unwrap_or(&Value::Null));
+            if list.contains(&preset) {
+                return Ok(());
+            }
+            list.push(preset);
+            // This replaces all options for lights, so the others have to be in it.
+            options[presets::LIST] = list.into();
+            let update = json!({"type": "config/entity_registry/update", "entity_id": light, "options_domain": presets::DOMAIN, "options": options});
+            session.call(update)?.map_err(|error| if error == "Unauthorized" { "Only an administrator's access token can save presets.".into() } else { error })?;
+            log::info!("Saved a preset for {light}");
+            shared.model().light_options.insert(light.clone(), options);
+            Ok(())
+        };
+        if let Err(error) = save() {
+            log::error!("Could not save the preset: {error}");
+            shared.notify("The preset was not saved".into(), error, "rosebud");
+        }
+        shared.refresh();
+    });
 }
 
 /// Home Assistant's own rules for which icon an entity gets.

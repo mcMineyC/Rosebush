@@ -1,6 +1,7 @@
 //! Builds a full Material 3 colour scheme from one seed colour.
 use crate::{MaterialScheme, MaterialSchemes};
 use material_colors::{color::Rgb, scheme::Scheme, theme::ThemeBuilder};
+use rosebush_protocol::Colours;
 use slint::Color;
 use std::str::FromStr;
 
@@ -8,6 +9,27 @@ use std::str::FromStr;
 pub fn schemes_from_seed(seed: &str) -> Option<MaterialSchemes> {
     let theme = ThemeBuilder::with_source(Rgb::from_str(seed).ok()?).build();
     Some(MaterialSchemes { light: convert(&theme.schemes.light), dark: convert(&theme.schemes.dark) })
+}
+
+/// Background and text for what plays, if the server sent a background for this theme.
+/// It guarantees that both text colours are readable.
+pub fn music_colours(colours: &Colours, dark: bool) -> Option<(Color, Color)> {
+    let (background, text, fallback) = if dark { (colours.background_dark, colours.on_dark, [255; 3]) } else { (colours.background_light, colours.on_light, [0; 3]) };
+    Some((rgb(background?), rgb(text.unwrap_or(fallback))))
+}
+
+/// The stand-in for missing album art, as in `Player` in `ui/state.slint`.
+pub const COVER: [Color; 3] = [Color::from_rgb_u8(0x8a, 0x6d, 0x8f), Color::from_rgb_u8(0xd9, 0x8a, 0x7c), Color::from_rgb_u8(0x4b, 0x3f, 0x7a)];
+
+/// Three colours for a stand-in cover, if the server sent any.
+pub fn cover_colours(colours: &Colours) -> Option<[Color; 3]> {
+    let first = colours.primary.or(colours.accent)?;
+    let second = colours.accent.unwrap_or(first);
+    Some([rgb(first), rgb(second), rgb(colours.background_dark.unwrap_or(first))])
+}
+
+pub fn rgb([red, green, blue]: rosebush_protocol::Rgb) -> Color {
+    Color::from_rgb_u8(red, green, blue)
 }
 
 fn color(value: Rgb) -> Color {
@@ -73,7 +95,16 @@ fn convert(scheme: &Scheme) -> MaterialScheme {
 
 #[cfg(test)]
 mod tests {
-    use super::schemes_from_seed;
+    use super::*;
+
+    #[test]
+    fn music_colours_need_a_background_for_the_theme() {
+        let colours = Colours { background_dark: Some([1, 2, 3]), primary: Some([9, 9, 9]), ..Default::default() };
+        assert_eq!(music_colours(&colours, true), Some((rgb([1, 2, 3]), rgb([255; 3]))));
+        assert_eq!(music_colours(&colours, false), None);
+        assert_eq!(cover_colours(&colours), Some([rgb([9; 3]), rgb([9; 3]), rgb([1, 2, 3])]));
+        assert_eq!(cover_colours(&Colours::default()), None);
+    }
 
     #[test]
     fn seed_generates_distinct_material_surfaces_and_modes() {

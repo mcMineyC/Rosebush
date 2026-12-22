@@ -33,8 +33,10 @@ pub mod kind {
     pub const DEVICE_INFO_REQUEST: u16 = 9;
     pub const DEVICE_INFO_RESPONSE: u16 = 10;
     pub const LIST_ENTITIES_REQUEST: u16 = 11;
+    pub const LIST_TEXT_SENSOR: u16 = 18;
     pub const LIST_ENTITIES_DONE: u16 = 19;
     pub const SUBSCRIBE_STATES: u16 = 20;
+    pub const TEXT_SENSOR_STATE: u16 = 27;
     pub const LIST_MEDIA_PLAYER: u16 = 63;
     pub const MEDIA_PLAYER_STATE: u16 = 64;
     pub const MEDIA_PLAYER_COMMAND: u16 = 65;
@@ -219,7 +221,7 @@ fn read_messages(mut stream: TcpStream, connection: &Connection, events: &Sender
                 connection.send(kind::DISCONNECT_RESPONSE, Writer::new());
                 return Ok(());
             }
-            _ => events.send(Event::Message(connection.id, kind, data)).map_err(Error::other)?,
+            _ => events.send(Event::Message(connection.id, kind, data)).map_err(|error| Error::other(error.to_string()))?,
         }
     }
 }
