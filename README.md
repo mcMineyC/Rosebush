@@ -111,7 +111,7 @@ A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
 - `ui/tiles.slint`: the full-card slider, climate and other tiles.
 - `ui/pages/`: one file per tab.
 - `ui/theme.slint`: colours, matching the Figma file.
-- `material-1.1.0/`: the Material library, unmodified.
+- `material-1.1.0/`: the Material library, with one change in `ui/components/slider.slint`, marked there.
 
 ## Tests
 
