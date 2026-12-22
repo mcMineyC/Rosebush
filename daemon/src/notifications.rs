@@ -1,7 +1,6 @@
-use crate::notifications::Notification;
+//! Takes notifications from Home Assistant over HTTP.
 use serde::Deserialize;
 use std::io::Read;
-use std::sync::mpsc::Sender;
 use std::thread;
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
@@ -13,21 +12,22 @@ struct IncomingNotification {
     message: String,
 }
 
-pub fn start(port: u16, token: String, sender: Sender<Notification>) -> Result<(), String> {
+/// Calls `receive` with the title and the message of each notification.
+pub fn start(port: u16, token: String, receive: impl Fn(String, String) + Send + 'static) -> Result<(), String> {
     let server = Server::http(("0.0.0.0", port))
         .map_err(|error| format!("Could not start notification receiver: {error}"))?;
     thread::Builder::new()
         .name("notification-receiver".into())
         .spawn(move || {
             for request in server.incoming_requests() {
-                handle_request(request, &token, &sender);
+                handle_request(request, &token, &receive);
             }
         })
         .map_err(|error| format!("Could not start notification receiver thread: {error}"))?;
     Ok(())
 }
 
-fn handle_request(mut request: Request, token: &str, sender: &Sender<Notification>) {
+fn handle_request(mut request: Request, token: &str, receive: &impl Fn(String, String)) {
     if request.method() != &Method::Post || request.url() != "/api/notify" {
         respond(request, StatusCode(404), "Not found");
         return;
@@ -66,13 +66,7 @@ fn handle_request(mut request: Request, token: &str, sender: &Sender<Notificatio
         .title
         .filter(|title| !title.trim().is_empty())
         .unwrap_or_else(|| "Home Assistant".into());
-    if sender
-        .send(Notification::new(&title, incoming.message.trim(), "home_assistant"))
-        .is_err()
-    {
-        respond(request, StatusCode(503), "Notification receiver unavailable");
-        return;
-    }
+    receive(title, incoming.message.trim().to_owned());
     respond(request, StatusCode(202), "Accepted");
 }
 
@@ -104,13 +98,13 @@ mod tests {
     }
 
     #[test]
-    fn authenticated_http_notification_reaches_history_channel() {
+    fn authenticated_http_notification_is_received() {
         let server = Server::http(("127.0.0.1", 0)).unwrap();
         let address = server.server_addr().to_ip().unwrap();
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel::<(String, String)>();
         let server_thread = thread::spawn(move || {
             let request = server.incoming_requests().next().unwrap();
-            handle_request(request, "test-token", &sender);
+            handle_request(request, "test-token", &|title, message| sender.send((title, message)).unwrap());
         });
 
         let response = reqwest::blocking::Client::new()
@@ -120,10 +114,7 @@ mod tests {
             .send()
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
-        let notification = receiver.recv().unwrap();
-        assert_eq!(notification.title, "Front door");
-        assert_eq!(notification.message, "Motion detected");
-        assert_eq!(notification.source, "home_assistant");
+        assert_eq!(receiver.recv().unwrap(), ("Front door".to_owned(), "Motion detected".to_owned()));
         server_thread.join().unwrap();
     }
 
@@ -131,10 +122,10 @@ mod tests {
     fn unauthenticated_http_notification_is_rejected() {
         let server = Server::http(("127.0.0.1", 0)).unwrap();
         let address = server.server_addr().to_ip().unwrap();
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel::<(String, String)>();
         let server_thread = thread::spawn(move || {
             let request = server.incoming_requests().next().unwrap();
-            handle_request(request, "test-token", &sender);
+            handle_request(request, "test-token", &|title, message| sender.send((title, message)).unwrap());
         });
 
         let response = reqwest::blocking::Client::new()

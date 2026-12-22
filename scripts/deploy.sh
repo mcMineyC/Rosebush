@@ -5,5 +5,5 @@ set -eu
 [ $# = 1 ] || { echo "Usage: $0 user@pi-address"; exit 1; }
 cd "$(dirname "$0")/.."
 ssh "$1" 'mkdir -p rosebush-install'
-scp dist/rosebush deploy/install.sh deploy/rosebush.service "$1:rosebush-install/"
+scp dist/rosebud dist/rosebush deploy/install.sh deploy/rosebud.service deploy/rosebush.service "$1:rosebush-install/"
 ssh -t "$1" 'chmod +x rosebush-install/install.sh && sudo rosebush-install/install.sh'

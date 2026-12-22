@@ -6,23 +6,24 @@ mod audio;
 mod proto;
 mod wake;
 
-use crate::{Backend, MainWindow, Voice};
+use crate::Service;
 use api::{Connection, kind};
 use audio::{Block, Microphone, Speaker};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use proto::{Message, Writer};
+use rosebush_protocol::{VoiceChoices, VoicePhase, VoiceState};
 use serde::{Deserialize, Serialize};
-use slint::ComponentHandle;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 pub use audio::devices as sound_devices;
-pub use wake::{WAKE_WORDS, find as find_wake_word};
+pub use wake::WAKE_WORDS;
 
-pub(crate) const WAKE_SOUND: &[u8] = include_bytes!("../../assets/voice/sounds/wake_word_triggered.flac");
-pub(crate) const TAP_SOUND: &[u8] = include_bytes!("../../assets/voice/sounds/start_listening_button.flac");
-pub(crate) const TIMER_SOUND: &[u8] = include_bytes!("../../assets/voice/sounds/timer_finished.flac");
+const WAKE_SOUND: &[u8] = include_bytes!("../../../assets/voice/sounds/wake_word_triggered.flac");
+const TAP_SOUND: &[u8] = include_bytes!("../../../assets/voice/sounds/start_listening_button.flac");
+const TIMER_SOUND: &[u8] = include_bytes!("../../../assets/voice/sounds/timer_finished.flac");
 
 const MEDIA_PLAYER_KEY: u32 = 1;
 const TICK: Duration = Duration::from_millis(50);
@@ -80,6 +81,24 @@ impl Default for VoiceSettings {
 }
 
 impl VoiceSettings {
+    pub fn choices(&self) -> VoiceChoices {
+        VoiceChoices {
+            enabled: self.enabled,
+            microphone_muted: self.microphone_muted,
+            wake_word: self.wake_word.clone(),
+            microphone: self.microphone.clone(),
+            speaker: self.speaker.clone(),
+        }
+    }
+
+    pub fn choose(&mut self, choices: VoiceChoices) {
+        self.enabled = choices.enabled;
+        self.microphone_muted = choices.microphone_muted;
+        self.wake_word = choices.wake_word;
+        self.microphone = choices.microphone;
+        self.speaker = choices.speaker;
+    }
+
     pub fn node_name(&self) -> String {
         format!("rosebush-{}", self.mac.replace(':', "").to_lowercase().split_off(6))
     }
@@ -135,7 +154,7 @@ pub struct Satellite {
 impl Drop for Satellite {
     fn drop(&mut self) {
         let _ = self.events.send(Event::Stop);
-        // A sound driver may hang; that must not keep the app from closing.
+        // A sound driver may hang; that must not keep the service waiting.
         let patience = Instant::now() + STOP_LIMIT;
         while self.thread.as_ref().is_some_and(|thread| !thread.is_finished()) {
             if Instant::now() > patience {
@@ -147,7 +166,7 @@ impl Drop for Satellite {
 }
 
 impl Satellite {
-    pub fn start(window: slint::Weak<MainWindow>, settings: VoiceSettings, home_assistant: String, folder: PathBuf) -> Result<Self, String> {
+    pub fn start(service: Arc<Service>, settings: VoiceSettings, home_assistant: String, folder: PathBuf) -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel();
         let server = api::start(&settings, sender.clone())?;
         let discovery = if settings.discoverable {
@@ -158,7 +177,7 @@ impl Satellite {
         log::info!("Voice satellite {} is ready on port {}", settings.node_name(), settings.port);
         let events = sender.clone();
         let thread = thread::spawn(move || {
-            Engine::new(window, settings, home_assistant, folder, events).run(&receiver);
+            Engine::new(service, settings, home_assistant, folder, events).run(&receiver);
             drop(server);
             if let Some(discovery) = discovery {
                 let _ = discovery.shutdown();
@@ -198,7 +217,7 @@ fn announce(settings: &VoiceSettings) -> Result<ServiceDaemon, mdns_sd::Error> {
 }
 
 struct Engine {
-    window: slint::Weak<MainWindow>,
+    service: Arc<Service>,
     settings: VoiceSettings,
     home_assistant: String,
     folder: PathBuf,
@@ -241,9 +260,9 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(window: slint::Weak<MainWindow>, settings: VoiceSettings, home_assistant: String, folder: PathBuf, events: Sender<Event>) -> Self {
+    fn new(service: Arc<Service>, settings: VoiceSettings, home_assistant: String, folder: PathBuf, events: Sender<Event>) -> Self {
         Self {
-            window,
+            service,
             settings,
             home_assistant,
             folder,
@@ -873,8 +892,7 @@ impl Engine {
     }
 
     fn save_settings(&self) {
-        let (wake_word, volume) = (self.settings.wake_word.clone(), self.settings.volume);
-        let _ = self.window.upgrade_in_event_loop(move |ui| ui.global::<Backend>().invoke_voice_changed(wake_word.into(), volume));
+        self.service.keep_voice(self.settings.wake_word.clone(), self.settings.volume);
     }
 
     fn set_note(&mut self, note: String) {
@@ -885,22 +903,13 @@ impl Engine {
 
     fn show(&self) {
         let phase = match self.phase {
-            Phase::Idle => "",
-            Phase::Starting | Phase::Listening | Phase::FollowUp(_) => "listening",
-            Phase::Thinking => "thinking",
-            Phase::Speaking => "speaking",
-            Phase::Ringing => "ringing",
+            Phase::Idle => VoicePhase::Idle,
+            Phase::Starting | Phase::Listening | Phase::FollowUp(_) => VoicePhase::Listening,
+            Phase::Thinking => VoicePhase::Thinking,
+            Phase::Speaking => VoicePhase::Speaking,
+            Phase::Ringing => VoicePhase::Ringing,
         };
-        let (heard, reply, note) = (self.heard.clone(), self.reply.clone(), self.note.clone());
-        let connected = !self.subscribers.is_empty();
-        let _ = self.window.upgrade_in_event_loop(move |ui| {
-            let voice = ui.global::<Voice>();
-            voice.set_phase(phase.into());
-            voice.set_heard(heard.into());
-            voice.set_reply(reply.into());
-            voice.set_note(note.into());
-            voice.set_connected(connected);
-        });
+        self.service.show_voice(VoiceState { phase, heard: self.heard.clone(), reply: self.reply.clone(), note: self.note.clone(), connected: !self.subscribers.is_empty() });
     }
 }
 
@@ -952,7 +961,7 @@ fn fetch(address: &str) -> Result<Vec<u8>, String> {
     }
     let client = reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(120)).build();
     let response = client.and_then(|client| client.get(address).send()).and_then(reqwest::blocking::Response::error_for_status);
-    let response = response.map_err(|error| format!("Could not fetch the sound: {}", crate::home_assistant::describe(error)))?;
+    let response = response.map_err(|error| format!("Could not fetch the sound: {}", rosebush_protocol::describe(error)))?;
     let mut sound = Vec::new();
     response.take(MAX_SOUND_BYTES + 1).read_to_end(&mut sound).map_err(|error| format!("Could not fetch the sound: {error}"))?;
     if sound.len() as u64 > MAX_SOUND_BYTES {

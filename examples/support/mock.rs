@@ -1,4 +1,4 @@
-//! A small stand-in for Home Assistant: the websocket and REST calls that Rosebush uses.
+//! A small stand-in for Home Assistant: the websocket and REST calls that Rosebud uses.
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};

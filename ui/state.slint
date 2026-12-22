@@ -280,6 +280,6 @@ export global Voice {
 export global Backend {
     callback refresh();
     callback notify(string, string, string);
-    // Home Assistant changed the wake word or the volume.
-    callback voice-changed(string, float);
+    // rosebush sent something.
+    callback daemon-spoke();
 }

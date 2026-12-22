@@ -1,15 +1,14 @@
 pub mod app;
 pub mod clock;
+pub mod daemon;
 pub mod home_assistant;
 pub mod icons;
 pub mod logging;
 pub mod model;
-pub mod notification_receiver;
 pub mod notifications;
 pub mod settings;
 pub mod sync;
 pub mod theme;
-pub mod voice;
 
 slint::include_modules!();
 

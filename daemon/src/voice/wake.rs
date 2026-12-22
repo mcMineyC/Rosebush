@@ -15,8 +15,8 @@ macro_rules! wake_word {
         WakeWord {
             id: $id,
             phrase: $phrase,
-            config: include_str!(concat!("../../assets/voice/wakewords/", $id, ".json")),
-            model: include_bytes!(concat!("../../assets/voice/wakewords/", $id, ".tflite")),
+            config: include_str!(concat!("../../../assets/voice/wakewords/", $id, ".json")),
+            model: include_bytes!(concat!("../../../assets/voice/wakewords/", $id, ".tflite")),
         }
     };
 }

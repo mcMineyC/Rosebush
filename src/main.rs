@@ -1,13 +1,13 @@
-use rosebush::{home_assistant::Client, settings::Settings};
+use rosebud::{home_assistant::Client, settings::Settings};
 use std::error::Error;
 use std::io::{BufRead, Write};
 use std::process::Command;
 
 fn main() -> Result<(), Box<dyn Error>> {
     match std::env::args().nth(1).as_deref() {
-        None => rosebush::run(),
+        None => rosebud::run(),
         Some("configure") => configure(),
-        Some(_) => Err("Usage: rosebush [configure]".into()),
+        Some(_) => Err("Usage: rosebud [configure]".into()),
     }
 }
 
@@ -23,8 +23,11 @@ fn configure() -> Result<(), Box<dyn Error>> {
     settings.home_assistant_token = token?;
     Client::new(&settings.home_assistant_url, &settings.home_assistant_token)?.test_connection()?;
     settings.save()?;
-    println!("Connected and saved. Restart Rosebush to use it.");
-    println!("Notification port {}, token {}", settings.notification_port, settings.notification_api_token);
+    println!("Connected and saved. Restart Rosebud to use it.");
+    match rosebud::daemon::settings() {
+        Some(service) => println!("Notification port {}, token {}", service.notification_port, service.notification_token),
+        None => println!("The notification port and token are on the display, in Settings, Notifications."),
+    }
     Ok(())
 }
 

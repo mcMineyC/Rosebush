@@ -2,13 +2,17 @@
 //! network calls, separate settings. Usage: cargo run --example e2e_check -- <output folder>
 #[path = "support/driver.rs"]
 mod driver;
+#[path = "support/service.rs"]
+mod service;
 #[path = "support/mock.rs"]
 mod mock;
 use driver::{act, after, down, mv, play, shot, tap, type_text, until, up};
 use mock::{Mock, TOKEN};
-use rosebush::{Agenda, Alerts, Clock, Home, Player, Setup, settings::Settings};
+use rosebud::{Agenda, Alerts, Clock, Home, Player, Setup, Voice, settings::Settings};
 use serde_json::json;
 use slint::{ComponentHandle, Model};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 const NOTIFY_PORT: u16 = 18124;
@@ -23,19 +27,22 @@ fn post_notification(token: &str, title: &str, message: &str) -> u16 {
 }
 
 fn main() {
+    service::run_if_asked();
     let folder = driver::output_folder();
     let shot = |name| shot(&folder, name);
     let data = std::env::temp_dir().join(format!("rosebush-e2e-{}", std::process::id()));
     // SAFETY: no other thread runs yet.
     unsafe { std::env::set_var("XDG_DATA_HOME", &data) };
-    let mut settings = Settings { notification_port: NOTIFY_PORT, browser_mod_enabled: true, ..Default::default() };
+    let mut settings = rosebush::settings::Settings { notification_port: NOTIFY_PORT, ..Default::default() };
     settings.voice.enabled = false;
-    settings.save().unwrap();
+    settings.save(&data.join("rosebush")).unwrap();
     let notify_token = settings.notification_api_token;
+    Settings { browser_mod_enabled: true, ..Default::default() }.save().unwrap();
+    let service = Rc::new(RefCell::new(Some(service::Service::start())));
 
     let mock = Mock::start(0);
-    let ui = rosebush::create().unwrap();
-    let app = rosebush::app::App::start(&ui).unwrap();
+    let ui = rosebud::create().unwrap();
+    let app = rosebud::app::App::start(&ui).unwrap();
     // Gives each step its own handle on the mock.
     macro_rules! with {
         ($mock:ident, $step:expr) => {{
@@ -203,7 +210,7 @@ fn main() {
     steps.push(act(|ui| tap(ui, 322., 248.)));
     steps.extend(calls(vec![("media_player.media_seek", json!({"entity_id": ["media_player.den"], "seek_position": 120.0}))]));
     steps.push(shot("09-media"));
-    let token = notify_token.clone();
+    let (token, token_again, crashing) = (notify_token.clone(), notify_token.clone(), service.clone());
     steps.extend([
         act(|ui| tap(ui, 310., 45.)),
         shot("10-today"),
@@ -241,6 +248,16 @@ fn main() {
             mock.accept(true);
         })),
         until("reconnected", |ui| ui.global::<Home>().get_connection_note() == "" && ui.global::<Home>().get_target_temperature() == 60),
+        // The service crashes and comes back. The display stays up and connects again.
+        act(move |_| drop(crashing.take())),
+        act(|ui| ui.global::<Voice>().set_enabled(true)),
+        after(500, |ui| tap(ui, 512., 560.)),
+        until("no service", |ui| ui.global::<Alerts>().get_banner_title() == "Sound and voice are not running"),
+        shot("13b-no-service"),
+        act(move |_| *service.borrow_mut() = Some(service::Service::start())),
+        until("connected again", |ui| !ui.global::<Voice>().get_enabled()),
+        act(move |_| assert_eq!(post_notification(&token_again, "Back", "Again"), 202)),
+        until("notifications again", |ui| ui.global::<Alerts>().get_items().iter().any(|item| item.title == "Back")),
         // Display settings.
         act(|ui| tap(ui, 920., 46.)),
         act(|ui| tap(ui, 196., 174.)),
@@ -274,7 +291,9 @@ fn main() {
     drop(app);
 
     use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(data.join("rosebush/settings.json")).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600, "only the owner can read the token");
+    for file in ["settings.json", "daemon.json"] {
+        let mode = std::fs::metadata(data.join("rosebush").join(file)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "only the owner can read the tokens in {file}");
+    }
     std::fs::remove_dir_all(data).unwrap();
 }

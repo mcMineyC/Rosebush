@@ -11,8 +11,13 @@ pub fn set_reference(server_time: DateTime<FixedOffset>) {
 }
 
 pub fn now() -> DateTime<FixedOffset> {
+    at(Utc::now())
+}
+
+/// A moment on this device's own clock.
+pub fn at(moment: DateTime<Utc>) -> DateTime<FixedOffset> {
     match *REFERENCE.lock().unwrap() {
-        Some((skew, offset)) => (Utc::now() + skew).with_timezone(&offset),
-        None => Local::now().fixed_offset(),
+        Some((skew, offset)) => (moment + skew).with_timezone(&offset),
+        None => moment.with_timezone(&Local).fixed_offset(),
     }
 }

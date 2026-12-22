@@ -1,0 +1,340 @@
+//! Holds the parts together and serves the displays that connect to the socket.
+use crate::settings::Settings;
+use crate::voice::{self, Satellite};
+use crate::{logging, notifications};
+use rosebush_protocol::{Event, Request, ServiceSettings, VERSION, VoiceState, WakeWord, from_line, socket_path, to_line};
+use std::collections::VecDeque;
+use std::fs::{self, DirBuilder};
+use std::io::{BufRead, BufReader, Error, ErrorKind, Result, Write};
+use std::net::Shutdown;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+/// Messages that may wait for a display before it counts as stuck and has to connect again.
+const BACKLOG: usize = 512;
+const KEPT_LINES: usize = 100;
+const KEPT_NOTIFICATIONS: usize = 100;
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Connected displays, and what a new one needs to know. Nothing may log while this is locked.
+#[derive(Default)]
+struct Displays {
+    last_id: usize,
+    connected: Vec<(usize, SyncSender<String>)>,
+    voice: VoiceState,
+    log: VecDeque<Event>,
+    /// Notifications that came while no display was connected.
+    missed: VecDeque<Event>,
+}
+
+impl Displays {
+    fn send(&mut self, event: &Event) {
+        let line = to_line(event);
+        self.connected.retain(|(_, display)| display.try_send(line.clone()).is_ok());
+    }
+}
+
+pub struct Service {
+    folder: PathBuf,
+    settings: Mutex<Settings>,
+    satellite: Mutex<Option<Satellite>>,
+    displays: Mutex<Displays>,
+}
+
+impl Service {
+    /// Starts everything in background threads.
+    pub fn start(folder: &Path) -> std::result::Result<Arc<Self>, Box<dyn std::error::Error>> {
+        let listener = listen(&socket_path(folder))?;
+        let settings = Settings::load(folder).map_err(|error| format!("Could not read the settings: {error}"))?;
+        let (lines, log) = mpsc::channel();
+        logging::init(&settings.log_level, lines);
+        let service = Arc::new(Self { folder: folder.to_owned(), settings: Mutex::new(settings), satellite: Mutex::default(), displays: Mutex::default() });
+
+        let logged = service.clone();
+        thread::spawn(move || {
+            for line in log {
+                let mut displays = logged.displays.lock().unwrap();
+                displays.send(&line);
+                displays.log.push_back(line);
+                if displays.log.len() > KEPT_LINES {
+                    displays.log.pop_front();
+                }
+            }
+        });
+        service.start_receiver();
+        service.start_voice(&mut service.satellite.lock().unwrap());
+        let served = service.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(stream) => served.connect(stream),
+                    Err(error) => {
+                        log::error!("Could not accept a display: {error}");
+                        thread::sleep(Duration::from_secs(1));
+                    }
+                }
+            }
+        });
+        Ok(service)
+    }
+
+    fn start_receiver(self: &Arc<Self>) {
+        let (port, token) = {
+            let settings = self.settings.lock().unwrap();
+            (settings.notification_port, settings.notification_api_token.clone())
+        };
+        let service = self.clone();
+        match notifications::start(port, token, move |title, message| service.notify(Event::Notification { title, message })) {
+            Ok(()) => log::info!("Listening for notifications on port {port}"),
+            Err(error) => log::error!("{error}"),
+        }
+    }
+
+    fn notify(&self, notification: Event) {
+        let mut displays = self.displays.lock().unwrap();
+        displays.send(&notification);
+        if displays.connected.is_empty() {
+            displays.missed.push_back(notification);
+            if displays.missed.len() > KEPT_NOTIFICATIONS {
+                displays.missed.pop_front();
+            }
+        }
+    }
+
+    // Displays
+
+    fn connect(self: &Arc<Self>, stream: UnixStream) {
+        let service = self.clone();
+        thread::spawn(move || {
+            if let Err(error) = service.serve(stream) {
+                log::debug!("Lost a display: {error}");
+            }
+        });
+    }
+
+    fn serve(self: &Arc<Self>, stream: UnixStream) -> Result<()> {
+        let mut writer = stream.try_clone()?;
+        writer.set_write_timeout(Some(WRITE_TIMEOUT))?;
+        let (sender, lines) = mpsc::sync_channel::<String>(BACKLOG);
+        let settings = self.shown_settings();
+        let id = {
+            let mut displays = self.displays.lock().unwrap();
+            let missed = std::mem::take(&mut displays.missed);
+            let first = [settings, Event::Voice(displays.voice.clone())];
+            for event in first.iter().chain(&displays.log).chain(&missed) {
+                // The queue is empty and longer than all of this.
+                let _ = sender.try_send(to_line(event));
+            }
+            displays.last_id += 1;
+            let id = displays.last_id;
+            displays.connected.push((id, sender));
+            id
+        };
+        thread::spawn(move || {
+            for line in lines {
+                if writer.write_all(line.as_bytes()).is_err() {
+                    break;
+                }
+            }
+            // Ends the reading below as well.
+            let _ = writer.shutdown(Shutdown::Both);
+        });
+        let read = || -> Result<()> {
+            for line in BufReader::new(&stream).lines() {
+                match from_line(&line?) {
+                    Ok(request) => self.handle(request),
+                    Err(error) => log::warn!("The display sent something unknown: {error}"),
+                }
+            }
+            Ok(())
+        };
+        let result = read();
+        self.displays.lock().unwrap().connected.retain(|(display, _)| *display != id);
+        result
+    }
+
+    fn handle(self: &Arc<Self>, request: Request) {
+        match request {
+            Request::Tap => {
+                if let Some(satellite) = &*self.satellite.lock().unwrap() {
+                    satellite.tap();
+                }
+            }
+            Request::SetVoice(choices) => {
+                let mut satellite = self.satellite.lock().unwrap();
+                self.change_settings(|settings| settings.voice.choose(choices));
+                let settings = self.settings.lock().unwrap().voice.clone();
+                match &*satellite {
+                    Some(running) if settings.enabled => running.change_settings(settings),
+                    Some(_) => drop(satellite.take()),
+                    None => self.start_voice(&mut satellite),
+                }
+            }
+            Request::ListDevices => {
+                // In its own thread, because some sound drivers answer slowly.
+                let service = self.clone();
+                thread::spawn(move || {
+                    let (microphones, speakers) = voice::sound_devices();
+                    service.displays.lock().unwrap().send(&Event::Devices { microphones, speakers });
+                });
+            }
+            Request::HomeAssistant { address } => {
+                if self.settings.lock().unwrap().home_assistant_url != address {
+                    self.change_settings(|settings| settings.home_assistant_url.clone_from(&address));
+                    if let Some(satellite) = &*self.satellite.lock().unwrap() {
+                        satellite.change_home_assistant(address);
+                    }
+                }
+            }
+            Request::LogLevel { level } => {
+                logging::set_level(&level);
+                if self.settings.lock().unwrap().log_level != level {
+                    self.change_settings(|settings| settings.log_level = level);
+                }
+            }
+        }
+    }
+
+    // Settings
+
+    fn change_settings(&self, change: impl FnOnce(&mut Settings)) {
+        let saved = {
+            let mut settings = self.settings.lock().unwrap();
+            change(&mut settings);
+            settings.save(&self.folder)
+        };
+        if let Err(error) = saved {
+            log::error!("Could not save the settings: {error}");
+        }
+        let shown = self.shown_settings();
+        self.displays.lock().unwrap().send(&shown);
+    }
+
+    fn shown_settings(&self) -> Event {
+        let settings = self.settings.lock().unwrap();
+        Event::Settings(ServiceSettings {
+            version: VERSION,
+            choices: settings.voice.choices(),
+            wake_words: voice::WAKE_WORDS.iter().map(|word| WakeWord { id: word.id.into(), phrase: word.phrase.into() }).collect(),
+            name: settings.voice.name.clone(),
+            port: settings.voice.port,
+            key: settings.voice.key.clone(),
+            notification_port: settings.notification_port,
+            notification_token: settings.notification_api_token.clone(),
+        })
+    }
+
+    // Voice
+
+    fn start_voice(self: &Arc<Self>, satellite: &mut Option<Satellite>) {
+        let (settings, home_assistant) = {
+            let settings = self.settings.lock().unwrap();
+            (settings.voice.clone(), settings.home_assistant_url.clone())
+        };
+        if !settings.enabled {
+            return;
+        }
+        match Satellite::start(self.clone(), settings, home_assistant, self.folder.clone()) {
+            Ok(started) => *satellite = Some(started),
+            Err(error) => log::error!("{error}"),
+        }
+    }
+
+    pub(crate) fn show_voice(&self, state: VoiceState) {
+        let mut displays = self.displays.lock().unwrap();
+        if displays.voice != state {
+            displays.voice = state.clone();
+            displays.send(&Event::Voice(state));
+        }
+    }
+
+    /// Home Assistant changed the wake word or the volume.
+    pub(crate) fn keep_voice(&self, wake_word: String, volume: f32) {
+        self.change_settings(|settings| (settings.voice.wake_word, settings.voice.volume) = (wake_word, volume));
+    }
+}
+
+fn listen(path: &Path) -> Result<UnixListener> {
+    if UnixStream::connect(path).is_ok() {
+        return Err(Error::new(ErrorKind::AddrInUse, "rosebush is already running"));
+    }
+    if let Some(folder) = path.parent() {
+        DirBuilder::new().recursive(true).mode(0o700).create(folder)?;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
+    }
+    // Nobody answers, so this is left over from an earlier run.
+    let _ = fs::remove_file(path);
+    UnixListener::bind(path).map_err(|error| Error::new(error.kind(), format!("Could not open {}: {error}", path.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rosebush_protocol::VoiceChoices;
+
+    struct Display(BufReader<UnixStream>);
+
+    impl Display {
+        fn connect(folder: &Path) -> Self {
+            let stream = UnixStream::connect(socket_path(folder)).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            Self(BufReader::new(stream))
+        }
+
+        fn wait_for<T>(&mut self, wanted: impl Fn(Event) -> Option<T>) -> T {
+            loop {
+                let mut line = String::new();
+                assert!(self.0.read_line(&mut line).unwrap() > 0, "the service hung up");
+                if let Some(found) = wanted(from_line(&line).unwrap()) {
+                    return found;
+                }
+            }
+        }
+
+        fn settings(&mut self) -> ServiceSettings {
+            self.wait_for(|event| if let Event::Settings(settings) = event { Some(settings) } else { None })
+        }
+    }
+
+    #[test]
+    fn serves_displays_that_come_and_go() {
+        let folder = std::env::temp_dir().join(format!("rosebush-{}", std::process::id()));
+        let mut settings = Settings { notification_port: 0, ..Default::default() };
+        settings.voice.enabled = false;
+        settings.save(&folder).unwrap();
+        let service = Service::start(&folder).unwrap();
+        assert!(Service::start(&folder).is_err_and(|error| error.to_string().contains("already running")));
+        assert_eq!(fs::metadata(socket_path(&folder).parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+
+        let title = |event| if let Event::Notification { title, .. } = event { Some(title) } else { None };
+        let door = |title: &str| Event::Notification { title: title.into(), message: "Opened".into() };
+        // This one waits for the first display.
+        service.notify(door("Missed"));
+        let (mut one, mut two) = (Display::connect(&folder), Display::connect(&folder));
+        assert_eq!((one.settings().version, two.settings().key), (VERSION, settings.voice.key.clone()));
+
+        // What one display changes, the other one sees, and nonsense does no harm.
+        let choices = VoiceChoices { wake_word: "alexa".into(), microphone_muted: true, ..Default::default() };
+        let mut stream = one.0.get_ref();
+        stream.write_all(b"nonsense\n").unwrap();
+        stream.write_all(to_line(&Request::SetVoice(choices.clone())).as_bytes()).unwrap();
+        assert_eq!(two.settings().choices, choices);
+        assert_eq!(Settings::load(&folder).unwrap().voice.wake_word, "alexa");
+        service.notify(door("Front"));
+        let seen = [one.wait_for(title), two.wait_for(title)];
+        assert!(seen.iter().any(|title| title == "Missed") && seen.iter().any(|title| title == "Front"), "{seen:?}");
+
+        drop((one, two));
+        while !service.displays.lock().unwrap().connected.is_empty() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        service.notify(door("Later"));
+        assert_eq!(Display::connect(&folder).wait_for(title), "Later");
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

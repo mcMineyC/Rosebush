@@ -1,21 +1,13 @@
 [Unit]
-Description=Rosebush smart display
-After=systemd-user-sessions.service
-Conflicts=getty@tty1.service
-After=getty@tty1.service
+Description=Rosebush: sound, voice and notifications for the display
 Wants=network-online.target
 After=network-online.target sound.target
 
 [Service]
 User=__USER__
-SupplementaryGroups=video render input tty audio
-Environment=SLINT_BACKEND=linuxkms-femtovg
+SupplementaryGroups=audio
 ExecStart=/usr/local/bin/rosebush
-TTYPath=/dev/tty1
-StandardInput=tty
-StandardOutput=journal
-StandardError=journal
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 [Install]

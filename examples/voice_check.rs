@@ -4,10 +4,12 @@
 //! Everything plays into BlackHole, so the room stays quiet and is not recorded.
 #[path = "support/driver.rs"]
 mod driver;
+#[path = "support/service.rs"]
+mod service;
 #[path = "support/mock.rs"]
 mod mock;
 use driver::{Step, act, after, play, shot, tap, until};
-use rosebush::{Voice, settings::Settings};
+use rosebud::{Voice, settings::Settings};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::io::{BufRead, BufReader, Write};
@@ -69,18 +71,25 @@ fn speak(text: &'static str) {
 }
 
 /// Taps the loopback in the open list of sound devices.
-fn choose(ui: &rosebush::MainWindow, names: &ModelRc<SharedString>) {
+fn choose(ui: &rosebud::MainWindow, names: &ModelRc<SharedString>) {
     let index = names.iter().position(|name| name == LOOPBACK).expect("the BlackHole 2ch device");
     tap(ui, 700., 24. + 150. + 24. + 56. * (index + 1) as f32);
 }
 
+/// What the service has saved.
+fn saved() -> rosebush::settings::VoiceSettings {
+    let file = rosebush_protocol::data_directory().join("daemon.json");
+    serde_json::from_slice::<rosebush::settings::Settings>(&std::fs::read(file).unwrap()).unwrap().voice
+}
+
 fn main() {
+    service::run_if_asked();
     let folder = driver::output_folder();
     let shot = |name| shot(&folder, name);
     let data = std::env::temp_dir().join(format!("rosebush-voice-{}", std::process::id()));
     // SAFETY: no other thread runs yet.
     unsafe { std::env::set_var("XDG_DATA_HOME", &data) };
-    let mut settings = Settings { notification_port: 18125, ..Default::default() };
+    let mut settings = rosebush::settings::Settings { notification_port: 18125, ..Default::default() };
     settings.voice.port = PORT;
     // Stay out of sight of a real Home Assistant on this network.
     settings.voice.discoverable = false;
@@ -88,12 +97,12 @@ fn main() {
     settings.voice.microphone = "Unplugged".into();
     settings.voice.speaker = "Unplugged".into();
     let home = mock::Mock::start(0);
-    settings.home_assistant_url = home.url.clone();
-    settings.home_assistant_token = mock::TOKEN.into();
-    settings.save().unwrap();
+    settings.save(&data.join("rosebush")).unwrap();
+    Settings { home_assistant_url: home.url.clone(), home_assistant_token: mock::TOKEN.into(), ..Default::default() }.save().unwrap();
+    let service = service::Service::start();
 
-    let ui = rosebush::create().unwrap();
-    let app = rosebush::app::App::start(&ui).unwrap();
+    let ui = rosebud::create().unwrap();
+    let app = rosebud::app::App::start(&ui).unwrap();
     let client = Arc::new(Client::start(&settings.voice.key));
 
     let send = |line: &'static str| {
@@ -111,6 +120,7 @@ fn main() {
     let paired = home.clone();
     let mac = settings.voice.mac.clone();
     let mut steps: Vec<Step> = vec![
+        until("the service", |ui| ui.global::<Voice>().get_wake_words().row_count() > 1),
         // Before Home Assistant is there, the button explains what to do.
         talk(),
         until("a hint", |ui| ui.global::<Voice>().get_note().contains("Add this display")),
@@ -135,7 +145,7 @@ fn main() {
         act(|ui| tap(ui, 880., 472.)),
         after(600, |ui| choose(ui, &ui.global::<Voice>().get_speakers())),
         act(|_| {
-            let saved = Settings::load().unwrap().voice;
+            let saved = saved();
             assert_eq!((saved.microphone.as_str(), saved.speaker.as_str()), (LOOPBACK, LOOPBACK));
         }),
         shot("voice-13-chosen"),
@@ -225,7 +235,7 @@ fn main() {
         send("wake-word hey_jarvis"),
         until("new wake word", |ui| ui.global::<Voice>().get_wake_phrase() == "Hey Jarvis"),
         act(|_| {
-            let saved = Settings::load().unwrap().voice;
+            let saved = saved();
             assert_eq!((saved.wake_word.as_str(), saved.volume), ("hey_jarvis", 0.4));
         }),
         send("media UNMUTE"),
@@ -238,7 +248,7 @@ fn main() {
         act(|ui| tap(ui, 196., 314.)),
         shot("voice-08-settings"),
         act(|ui| tap(ui, 934., 286.)),
-        act(|_| assert!(Settings::load().unwrap().voice.microphone_muted)),
+        act(|_| assert!(saved().microphone_muted)),
         act(|ui| tap(ui, 40., 39.)),
         talk(),
         until("muted hint", |ui| ui.global::<Voice>().get_note().contains("muted")),
@@ -276,6 +286,7 @@ fn main() {
     }));
     play(&ui, steps);
     drop(app);
+    drop(service);
     if let Ok(mut client) = Arc::try_unwrap(client) {
         let _ = client.child.kill();
     }

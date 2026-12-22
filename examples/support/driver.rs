@@ -1,5 +1,5 @@
 //! Plays a list of steps against a real window: touches, checks and pictures.
-use rosebush::MainWindow;
+use rosebud::MainWindow;
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, SharedString, Timer};
 use std::path::{Path, PathBuf};

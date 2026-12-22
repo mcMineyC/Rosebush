@@ -1,13 +1,13 @@
 # Rosebush
 
-A Nest Hub style smart display for a Raspberry Pi 3B+ and a 1024 × 600 HDMI touch screen.
+`rosebud` is the display, `rosebush` the service behind it. Together they make a Nest Hub style smart display for a Raspberry Pi 3B+ and a 1024 × 600 HDMI touch screen.
 Built with [Slint](https://slint.dev) and its [Material 3 components](https://material.slint.dev).
 
 ![Home control](docs/home-control.png)
 
 ## Try it on your computer
 
-    cargo run
+    scripts/run.sh
 
 Needs a current Rust (`rustup update`).
 
@@ -20,9 +20,9 @@ Needs a current Rust (`rustup update`).
 Open Settings, Network and enter the address and a long-lived access token
 (in Home Assistant: your profile, Security). Or, without typing on the display:
 
-    cargo run -- configure
+    cargo run -p rosebud -- configure
 
-Settings are kept in `~/.local/share/rosebush/settings.json`, readable only by you. Rosebush picks
+Settings are kept in `~/.local/share/rosebush/settings.json`, readable only by you. Rosebud picks
 the light, thermostat, player and so on by itself; name others under `entities` in that file.
 
 Home control shows the dashboard chosen in Settings, Network, and nothing else. Each section is one group.
@@ -54,37 +54,41 @@ To use a microphone or speaker other than the default, open Settings, Sound.
 
 ## Put it on the Pi
 
-Needs 64-bit Raspberry Pi OS Lite (Bookworm or newer) with SSH on. Build `dist/rosebush` first, as described below.
+Needs 64-bit Raspberry Pi OS Lite (Bookworm or newer) with SSH on. Build `dist/rosebud` and `dist/rosebush` first, as described below.
 Voice needs a USB microphone and a speaker.
 
     scripts/deploy.sh pi@raspberrypi.local
 
-It runs full screen without a desktop and starts at boot.
+It runs full screen without a desktop and starts at boot, as the services `rosebud` and `rosebush`.
 
-- Enter the Home Assistant token over SSH: `rosebush configure`, then `sudo systemctl restart rosebush`
+- Enter the Home Assistant token over SSH: `rosebud configure`, then `sudo systemctl restart rosebud`
 - List sound devices: `arecord -l` and `aplay -l`
 - Ports to allow: 6053 (voice) and 8124 (notifications)
-- Logs: `journalctl -u rosebush -f`
-- Get the text console back: `sudo systemctl disable --now rosebush && sudo systemctl start getty@tty1`
+- Logs: `journalctl -u rosebud -u rosebush -f`
+- Get the text console back: `sudo systemctl disable --now rosebud && sudo systemctl start getty@tty1`
 - Wrong resolution: add `video=HDMI-A-1:1024x600M@60` to the single line in `/boot/firmware/cmdline.txt`, then reboot.
 - Black screen or graphics errors: change `linuxkms-femtovg` to `linuxkms-software` in
-  `/etc/systemd/system/rosebush.service`, then run `sudo systemctl daemon-reload && sudo systemctl restart rosebush`.
+  `/etc/systemd/system/rosebud.service`, then run `sudo systemctl daemon-reload && sudo systemctl restart rosebud`.
 
 ## Rebuild for the Pi
 
 On any 64-bit ARM Debian or Raspberry Pi OS machine:
 
     sudo apt install build-essential pkg-config libgbm-dev libinput-dev libudev-dev libxkbcommon-dev libfontconfig-dev libasound2-dev
-    cargo build --release --no-default-features --features kiosk
-    cp target/release/rosebush dist/
+    cargo build --release -p rosebud -p rosebush --no-default-features --features kiosk
+    cp target/release/rosebud target/release/rosebush dist/
 
 A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
 
 ## Where things are
 
+- `protocol/`: what the two say to each other, one JSON object per line over the unix socket
+  `~/.local/share/rosebush/run/rosebush.sock`. `src/daemon.rs` is the display's end.
 - `ui/state.slint`: all shared values. `src/app.rs` fills them in.
 - `src/home_assistant.rs`, `src/sync.rs`, `src/model.rs`: the connection to Home Assistant and what the screen shows of it.
-- `src/voice/`: the voice satellite. Sounds and wake words are in `assets/voice/`, with their licences.
+- `daemon/`: `rosebush`, everything with sound or a network port of its own: microphone, speaker, wake word,
+  voice satellite with timers and media player (`daemon/src/voice/`), and the notification receiver.
+  It runs without the display and keeps its settings in `daemon.json` beside `settings.json`. Sounds and wake words are in `assets/voice/`, with their licences.
 - `ui/calendar.slint`: the calendar card.
 - `src/icons.rs`, `assets/icons/`: icon names and fonts, with the licence.
 - `ui/tiles.slint`: the full-card slider, climate and other tiles.
@@ -96,7 +100,7 @@ A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
 
 These open a window and touch it by themselves. Leave it alone meanwhile.
 
-    cargo test
+    cargo test --workspace
     cargo run --example ui_check -- screenshots
     cargo run --example e2e_check -- screenshots
     PYTHON=<python with aioesphomeapi> cargo run --example voice_check -- screenshots

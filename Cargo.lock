@@ -4428,27 +4428,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "rosebud"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "image",
+ "log",
+ "material-colors",
+ "reqwest",
+ "rosebush",
+ "rosebush-protocol",
+ "serde",
+ "serde_json",
+ "slint",
+ "slint-build",
+ "tungstenite",
+]
+
+[[package]]
 name = "rosebush"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
  "cpal",
- "image",
  "log",
- "material-colors",
  "mdns-sd",
  "micro-wakeword",
  "reqwest",
  "rodio",
+ "rosebush-protocol",
  "serde",
  "serde_json",
- "slint",
- "slint-build",
  "snow",
  "tiny_http",
- "tungstenite",
  "uuid",
+]
+
+[[package]]
+name = "rosebush-protocol"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

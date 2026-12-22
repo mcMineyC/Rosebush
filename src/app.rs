@@ -1,15 +1,16 @@
 //! Connects the window to the settings, the notifications and Home Assistant.
+use crate::daemon::{Daemon, Message};
 use crate::home_assistant::Client;
 use crate::icons::Icon;
 use crate::model::{self, Connection, Model, SWATCHES_KELVIN, SWATCHES_RGB, View};
 use crate::notifications::{Notification, NotificationStore};
 use crate::settings::Settings;
 use crate::sync::{self, Shared};
-use crate::voice::{self, Satellite};
 use crate::{
     Agenda, Alerts, Backend, CalendarDay, CalendarEvent, Clock, DashBadge, DashGroup, DashHeading, DashTile, DashboardOption, Home, MainWindow, MaterialPalette, MaterialSchemes, NotificationRow, Player, Setup, Voice, clock,
-    logging, notification_receiver, theme,
+    logging, theme,
 };
+use rosebush_protocol::{Event, Request, ServiceSettings, VERSION, VoiceChoices, VoicePhase, VoiceState};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Global, Model as _, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
@@ -51,7 +52,9 @@ pub struct App {
     save_timer: Timer,
     clock_timer: Timer,
     showing: Cell<bool>,
-    satellite: RefCell<Option<Satellite>>,
+    daemon: Daemon,
+    /// What rosebush last said about itself.
+    service: RefCell<ServiceSettings>,
 }
 
 impl App {
@@ -81,7 +84,8 @@ impl App {
             save_timer: Timer::default(),
             clock_timer: Timer::default(),
             showing: Cell::new(false),
-            satellite: RefCell::default(),
+            daemon: Daemon::start(ui.as_weak()),
+            service: RefCell::default(),
             settings: RefCell::new(settings),
         });
         app.show_settings(ui);
@@ -97,8 +101,6 @@ impl App {
                 app.tick();
             }
         });
-        app.start_receiver();
-        app.start_voice();
         sync::connect(&app.shared, app.settings.borrow().clone());
         Ok(app)
     }
@@ -187,21 +189,13 @@ impl App {
             app.save();
         });
 
-        on!(Backend.on_voice_changed(wake_word, volume) => |app, ui, (wake_word, volume): (SharedString, f32)| {
-            {
-                let voice = &mut app.settings.borrow_mut().voice;
-                voice.wake_word = wake_word.into();
-                voice.volume = volume;
-            }
-            app.save();
-            app.show_voice(ui);
-        });
+        on!(Backend.on_daemon_spoke() => |app, ui, ()| app.hear_daemon(ui));
         on!(Voice.on_tapped() => |app, _, ()| {
-            if let Some(satellite) = &*app.satellite.borrow() {
-                satellite.tap();
-            }
+            app.request(&Request::Tap);
         });
-        on!(Voice.on_list_devices() => |app, _, ()| app.list_devices());
+        on!(Voice.on_list_devices() => |app, _, ()| {
+            app.request(&Request::ListDevices);
+        });
         on!(Voice.on_pair() => |app, ui, ()| app.pair_voice(ui));
         on!(Voice.on_changed_setting() => |app, ui, ()| app.change_voice(ui));
 
@@ -232,13 +226,11 @@ impl App {
         setup.set_seed(settings.theme_seed.as_str().into());
         setup.set_browser_mod(settings.browser_mod_enabled);
         setup.set_browser_id(settings.browser_mod_browser_id.as_str().into());
-        setup.set_notify_token(settings.notification_api_token.as_str().into());
-        setup.set_notify_port(settings.notification_port.into());
         setup.set_log_level(settings.log_level.as_str().into());
         ui.global::<Home>().set_screen_brightness(settings.device_brightness.clamp(5., 100.));
         ui.global::<Alerts>().set_do_not_disturb(settings.do_not_disturb);
         self.show_theme(ui, &settings);
-        self.show_voice(ui);
+        self.show_service(ui);
         self.show_notifications(ui);
     }
 
@@ -262,9 +254,7 @@ impl App {
             settings.home_assistant_token = setup.get_token().trim().to_owned();
         }
         self.save();
-        if let Some(satellite) = &*self.satellite.borrow() {
-            satellite.change_home_assistant(self.settings.borrow().home_assistant_url.clone());
-        }
+        self.daemon.send(&Request::HomeAssistant { address: self.settings.borrow().home_assistant_url.clone() });
         sync::connect(&self.shared, self.settings.borrow().clone());
     }
 
@@ -284,6 +274,7 @@ impl App {
         let after = self.settings.borrow().clone();
         self.save();
         logging::set_level(&after.log_level);
+        self.daemon.send(&Request::LogLevel { level: after.log_level.clone() });
         self.show_theme(ui, &after);
         self.shown_minute.borrow_mut().clear();
         self.tick();
@@ -292,45 +283,95 @@ impl App {
         }
     }
 
-    // Voice
+    // Sound and voice
 
-    fn start_voice(&self) {
-        let settings = self.settings.borrow().voice.clone();
-        if !settings.enabled {
-            return;
-        }
-        match Satellite::start(self.ui.clone(), settings, self.settings.borrow().home_assistant_url.clone(), crate::settings::data_directory()) {
-            Ok(satellite) => *self.satellite.borrow_mut() = Some(satellite),
-            Err(error) => log::error!("{error}"),
+    fn hear_daemon(self: &Rc<Self>, ui: &MainWindow) {
+        while let Some(message) = self.daemon.receive() {
+            match message {
+                Message::Connected => {
+                    let settings = self.settings.borrow();
+                    self.daemon.send(&Request::HomeAssistant { address: settings.home_assistant_url.clone() });
+                    self.daemon.send(&Request::LogLevel { level: settings.log_level.clone() });
+                }
+                Message::Disconnected => {
+                    log::warn!("Lost rosebush");
+                    Self::show_conversation(ui, &VoiceState::default());
+                }
+                Message::Event(Event::Settings(service)) => {
+                    if service.version != VERSION {
+                        log::error!("rosebud and rosebush come from different versions. Install both again.");
+                    }
+                    *self.service.borrow_mut() = service;
+                    self.show_service(ui);
+                }
+                Message::Event(Event::Voice(state)) => Self::show_conversation(ui, &state),
+                Message::Event(Event::Devices { microphones, speakers }) => {
+                    let list = |names: Vec<String>| ModelRc::new(VecModel::from_iter(names.into_iter().map(SharedString::from)));
+                    let voice = ui.global::<Voice>();
+                    voice.set_microphones(list(microphones));
+                    voice.set_speakers(list(speakers));
+                }
+                Message::Event(Event::Notification { title, message }) => self.receive(ui, Notification::new(&title, &message, "home_assistant")),
+                Message::Event(Event::Log { time, level, text }) => logging::add(time, &level, &text),
+            }
         }
     }
 
-    fn show_voice(&self, ui: &MainWindow) {
-        let settings = &self.settings.borrow().voice;
+    /// Sends what someone just asked for, or says why that did not work.
+    fn request(&self, request: &Request) -> bool {
+        let sent = self.daemon.send(request);
+        if !sent {
+            self.banner("Sound and voice are not running", "The service rosebush has stopped or is still starting.");
+        }
+        sent
+    }
+
+    fn show_conversation(ui: &MainWindow, state: &VoiceState) {
+        let phase = match state.phase {
+            VoicePhase::Idle => "",
+            VoicePhase::Listening => "listening",
+            VoicePhase::Thinking => "thinking",
+            VoicePhase::Speaking => "speaking",
+            VoicePhase::Ringing => "ringing",
+        };
         let voice = ui.global::<Voice>();
-        voice.set_enabled(settings.enabled);
-        voice.set_microphone_on(!settings.microphone_muted);
-        voice.set_wake_word(settings.wake_word.as_str().into());
-        voice.set_wake_phrase(voice::find_wake_word(&settings.wake_word).map_or("", |word| word.phrase).into());
-        voice.set_name(settings.name.as_str().into());
-        voice.set_key(settings.key.as_str().into());
-        voice.set_port(settings.port.into());
-        voice.set_microphone(settings.microphone.as_str().into());
-        voice.set_speaker(settings.speaker.as_str().into());
-        let words = voice::WAKE_WORDS.iter().map(|word| (word.phrase, word.id)).chain([("Off", "")]);
+        voice.set_phase(phase.into());
+        voice.set_heard(state.heard.as_str().into());
+        voice.set_reply(state.reply.as_str().into());
+        voice.set_note(state.note.as_str().into());
+        voice.set_connected(state.connected);
+    }
+
+    fn show_service(&self, ui: &MainWindow) {
+        let service = self.service.borrow();
+        let choices = &service.choices;
+        let voice = ui.global::<Voice>();
+        voice.set_enabled(choices.enabled);
+        voice.set_microphone_on(!choices.microphone_muted);
+        voice.set_wake_word(choices.wake_word.as_str().into());
+        voice.set_wake_phrase(service.wake_words.iter().find(|word| word.id == choices.wake_word).map_or("", |word| word.phrase.as_str()).into());
+        voice.set_microphone(choices.microphone.as_str().into());
+        voice.set_speaker(choices.speaker.as_str().into());
+        voice.set_name(service.name.as_str().into());
+        voice.set_key(service.key.as_str().into());
+        voice.set_port(service.port.into());
+        let words = service.wake_words.iter().map(|word| (word.phrase.as_str(), word.id.as_str())).chain([("Off", "")]);
         voice.set_wake_words(ModelRc::new(VecModel::from_iter(words.map(|(title, path)| DashboardOption { title: title.into(), path: path.into() }))));
+        let setup = ui.global::<Setup>();
+        setup.set_notify_port(service.notification_port.into());
+        setup.set_notify_token(service.notification_token.as_str().into());
     }
 
     /// Adds this display to Home Assistant, so nobody has to type the key there.
     fn pair_voice(&self, ui: &MainWindow) {
-        let settings = self.settings.borrow().clone();
+        let (settings, service) = (self.settings.borrow().clone(), self.service.borrow().clone());
         let voice = ui.global::<Voice>();
         voice.set_pairing(true);
         voice.set_pair_status("Adding this display…".into());
         let window = self.ui.clone();
         thread::spawn(move || {
             let added = Client::new(&settings.home_assistant_url, &settings.home_assistant_token)
-                .and_then(|client| client.add_esphome_device(settings.voice.port, &settings.voice.key));
+                .and_then(|client| client.add_esphome_device(service.port, &service.key));
             match &added {
                 Ok(()) => log::info!("Added this display to Home Assistant"),
                 Err(error) => log::error!("{error}"),
@@ -343,58 +384,22 @@ impl App {
         });
     }
 
-    /// In its own thread, because some sound drivers answer slowly.
-    fn list_devices(&self) {
-        let window = self.ui.clone();
-        thread::spawn(move || {
-            let (microphones, speakers) = voice::sound_devices();
-            let _ = window.upgrade_in_event_loop(move |ui| {
-                let list = |names: Vec<String>| ModelRc::new(VecModel::from_iter(names.into_iter().map(SharedString::from)));
-                let voice = ui.global::<Voice>();
-                voice.set_microphones(list(microphones));
-                voice.set_speakers(list(speakers));
-            });
-        });
-    }
-
     fn change_voice(&self, ui: &MainWindow) {
         let voice = ui.global::<Voice>();
-        let settings = {
-            let settings = &mut self.settings.borrow_mut().voice;
-            settings.enabled = voice.get_enabled();
-            settings.microphone_muted = !voice.get_microphone_on();
-            settings.wake_word = voice.get_wake_word().into();
-            settings.microphone = voice.get_microphone().into();
-            settings.speaker = voice.get_speaker().into();
-            settings.clone()
+        let choices = VoiceChoices {
+            enabled: voice.get_enabled(),
+            microphone_muted: !voice.get_microphone_on(),
+            wake_word: voice.get_wake_word().into(),
+            microphone: voice.get_microphone().into(),
+            speaker: voice.get_speaker().into(),
         };
-        self.save();
-        self.show_voice(ui);
-        if !settings.enabled {
-            drop(self.satellite.take());
-        } else if let Some(satellite) = &*self.satellite.borrow() {
-            satellite.change_settings(settings);
-            return;
+        // The service answers with its new settings. Without it, go back to the old ones.
+        if !self.request(&Request::SetVoice(choices)) {
+            self.show_service(ui);
         }
-        self.start_voice();
     }
 
     // Notifications
-
-    fn start_receiver(&self) {
-        let (sender, receiver) = mpsc::channel::<Notification>();
-        let settings = self.settings.borrow();
-        match notification_receiver::start(settings.notification_port, settings.notification_api_token.clone(), sender) {
-            Ok(()) => log::info!("Listening for notifications on port {}", settings.notification_port),
-            Err(error) => return log::error!("{error}"),
-        }
-        let shared = self.shared.clone();
-        thread::spawn(move || {
-            for notification in receiver {
-                shared.notify(notification.title, notification.message, "home_assistant");
-            }
-        });
-    }
 
     fn receive(self: &Rc<Self>, ui: &MainWindow, notification: Notification) {
         log::info!("Notification from {}", notification.source);
@@ -776,7 +781,7 @@ fn start_actions(shared: Arc<Shared>) -> mpsc::Sender<Action> {
                 }
                 drop(model);
                 shared.refresh();
-                shared.notify("That did not work".into(), error, "rosebush");
+                shared.notify("That did not work".into(), error, "rosebud");
             }
         }
     });

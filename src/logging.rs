@@ -13,6 +13,14 @@ struct Logger {
 
 static LOGGER: Logger = Logger { lines: Mutex::new(VecDeque::new()) };
 
+impl Logger {
+    fn keep(&self, line: String) {
+        let mut lines = self.lines.lock().unwrap();
+        lines.push_front(line);
+        lines.truncate(KEPT_LINES);
+    }
+}
+
 impl log::Log for Logger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
         is_safe_target(metadata.target())
@@ -24,9 +32,7 @@ impl log::Log for Logger {
         }
         let line = format!("{} {:<5} {}", crate::clock::now().format("%H:%M:%S"), record.level(), record.args());
         let _ = writeln!(std::io::stdout().lock(), "{line}");
-        let mut lines = self.lines.lock().unwrap();
-        lines.push_front(line);
-        lines.truncate(KEPT_LINES);
+        self.keep(line);
     }
 
     fn flush(&self) {
@@ -36,7 +42,7 @@ impl log::Log for Logger {
 
 /// Only this crate logs. Network libraries can write tokens at their verbose levels.
 fn is_safe_target(target: &str) -> bool {
-    target.split("::").next() == Some("rosebush")
+    target.split("::").next() == Some("rosebud")
 }
 
 pub fn init(level: &str) {
@@ -53,6 +59,12 @@ pub fn set_level(level: &str) {
     });
 }
 
+/// Shows a line that rosebush has already written to its own log.
+pub fn add(time: i64, level: &str, text: &str) {
+    let time = crate::clock::at(chrono::DateTime::from_timestamp(time, 0).unwrap_or_default());
+    LOGGER.keep(format!("{} {level:<5} {text}", time.format("%H:%M:%S")));
+}
+
 /// The latest lines, newest first.
 pub fn lines() -> Vec<String> {
     LOGGER.lines.lock().unwrap().iter().cloned().collect()
@@ -64,9 +76,9 @@ mod tests {
 
     #[test]
     fn filters_network_transport_wire_logs() {
-        for target in ["tungstenite::protocol", "reqwest::blocking", "hyper::client", "rustls::conn", "rosebush_other"] {
+        for target in ["tungstenite::protocol", "reqwest::blocking", "hyper::client", "rustls::conn", "rosebud_other"] {
             assert!(!is_safe_target(target));
         }
-        assert!(is_safe_target("rosebush::sync"));
+        assert!(is_safe_target("rosebud::sync"));
     }
 }

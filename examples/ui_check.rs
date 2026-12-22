@@ -3,13 +3,13 @@
 #[path = "support/driver.rs"]
 mod driver;
 use driver::{act, after, down, mv, play, shot, tap, type_text, up};
-use rosebush::{Alerts, Home, Player, Setup};
+use rosebud::{Alerts, Home, Player, Setup};
 use slint::ComponentHandle;
 
 fn main() {
     let folder = driver::output_folder();
     let shot = |name| shot(&folder, name);
-    let ui = rosebush::create().unwrap();
+    let ui = rosebud::create().unwrap();
     let steps = vec![
         shot("1-for-you"),
         act(|ui| tap(ui, 900., 278.)),

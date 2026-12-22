@@ -9,11 +9,14 @@ if [ -z "$user" ] || [ "$user" = root ]; then echo "Run with sudo from your norm
 
 apt-get update
 apt-get install -y libgbm1 libegl1 libgles2 libgl1-mesa-dri libinput10 libudev1 libxkbcommon0 xkb-data libfontconfig1 libasound2 libstdc++6
-systemctl stop rosebush 2>/dev/null || true
-install -m 755 rosebush /usr/local/bin/rosebush
-sed "s/__USER__/$user/" rosebush.service > /etc/systemd/system/rosebush.service
+# Before the split, rosebush.service was the display itself. This replaces it.
+systemctl stop rosebud rosebush 2>/dev/null || true
+for name in rosebush rosebud; do
+    install -m 755 "$name" "/usr/local/bin/$name"
+    sed "s/__USER__/$user/" "$name.service" > "/etc/systemd/system/$name.service"
+done
 systemctl daemon-reload
-systemctl enable rosebush
-systemctl restart rosebush
+systemctl enable rosebush rosebud
+systemctl restart rosebush rosebud
 sleep 3
-systemctl --no-pager --lines=15 status rosebush
+systemctl --no-pager --lines=15 status rosebush rosebud

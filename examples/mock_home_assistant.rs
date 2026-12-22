@@ -1,4 +1,4 @@
-//! Runs the stand-in Home Assistant, to try Rosebush without a real one.
+//! Runs the stand-in Home Assistant, to try Rosebud without a real one.
 #[path = "support/mock.rs"]
 mod mock;
 

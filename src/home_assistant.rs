@@ -1,6 +1,7 @@
 //! Talks to Home Assistant: REST for actions, one websocket for live state.
 use crate::clock;
 use chrono::{DateTime, Days, FixedOffset, NaiveDate, TimeDelta};
+use rosebush_protocol::describe;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::ErrorKind;
@@ -61,18 +62,6 @@ impl From<String> for Error {
     fn from(message: String) -> Self {
         Self::Other(message)
     }
-}
-
-/// Error text without the address, which can carry an access key.
-pub(crate) fn describe(error: reqwest::Error) -> String {
-    let error = error.without_url();
-    let mut text = error.to_string();
-    let mut source = std::error::Error::source(&error);
-    while let Some(cause) = source {
-        text = cause.to_string();
-        source = cause.source();
-    }
-    text
 }
 
 const FLOW_TIMEOUT: Duration = Duration::from_secs(45);

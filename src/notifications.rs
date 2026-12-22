@@ -101,7 +101,7 @@ impl NotificationStore {
 }
 
 fn history_path() -> PathBuf {
-    crate::settings::data_directory().join("notifications.json")
+    rosebush_protocol::data_directory().join("notifications.json")
 }
 
 fn now() -> u64 {
