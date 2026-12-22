@@ -20,6 +20,13 @@ export global CalendarColours {
             : mod(calendar, 4) == 2 ? MaterialPalette.on_secondary_container
             : MaterialPalette.on_surface
     }
+    // For events on the full-screen calendar. Those that are over are muted but stay solid, or the lines of the hours show through.
+    public pure function event(calendar: int, over: bool) -> color {
+        over ? root.container(calendar).mix(MaterialPalette.surface_container_low, 50%) : root.container(calendar)
+    }
+    public pure function on-event(calendar: int, over: bool) -> color {
+        over ? root.on-container(calendar).mix(root.event(calendar, true), 70%) : root.on-container(calendar)
+    }
 }
 
 // A date in large, with how much there is to do.

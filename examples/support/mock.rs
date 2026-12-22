@@ -195,8 +195,17 @@ impl Mock {
         } else if path.starts_with("/api/calendars/calendar.family") {
             let at = |days, time: &str| format!("{}T{time}{}", (now + chrono::Days::new(days)).format("%Y-%m-%d"), now.format("%:z"));
             let today = now.date_naive();
-            let next_month = (today - chrono::Days::new(chrono::Datelike::day0(&today).into()) + chrono::Months::new(1) + chrono::Days::new(14)).to_string();
+            let this_month = today - chrono::Days::new(chrono::Datelike::day0(&today).into());
+            let next_month = (this_month + chrono::Months::new(1) + chrono::Days::new(14)).to_string();
+            // Three events on the 10th, in the first month after that whose days take five rows.
+            let five_rows = (2..).map(|months| this_month + chrono::Months::new(months)).find(|first| {
+                let blank = chrono::Datelike::weekday(first).num_days_from_sunday() as i64;
+                (29..=35).contains(&(blank + (*first + chrono::Months::new(1) - *first).num_days()))
+            });
+            let full = (five_rows.unwrap() + chrono::Days::new(9)).to_string();
+            let on_full = |hour: u32| format!("{full}T{hour:02}:00:00{}", now.format("%:z"));
             let next = |time: &str| format!("{next_month}T{time}:00{}", now.format("%:z"));
+            let yesterday = |time: &str| format!("{}T{time}:00{}", today - chrono::Days::new(1), now.format("%:z"));
             // A crowded day.
             let mut events = json!([
                 {"summary": "Theatre", "start": {"dateTime": next("10:00")}, "end": {"dateTime": next("12:30")}},
@@ -204,6 +213,10 @@ impl Mock {
                 {"summary": "Parcel arrives", "start": {"dateTime": next("11:30")}, "end": {"dateTime": next("13:00")}},
                 {"summary": "Lunch with Alex", "start": {"dateTime": next("13:00")}, "end": {"dateTime": next("13:30")}},
                 {"summary": "Holiday", "start": {"date": next_month}, "end": {"date": next_month}},
+                {"summary": "Market", "start": {"date": full}, "end": {"date": full}},
+                {"summary": "Football", "start": {"dateTime": on_full(11)}, "end": {"dateTime": on_full(12)}},
+                {"summary": "A name that is far too long for one day", "start": {"dateTime": on_full(15)}, "end": {"dateTime": on_full(16)}},
+                {"summary": "Dentist", "start": {"dateTime": yesterday("09:00")}, "end": {"dateTime": yesterday("11:00")}},
                 {"summary": "Swimming lesson", "start": {"dateTime": at(1, "16:00:00")}, "end": {"dateTime": at(1, "16:45:00")}},
                 {"summary": "Bin day", "start": {"date": now.format("%Y-%m-%d").to_string()}, "end": {"date": now.format("%Y-%m-%d").to_string()}},
             ]);

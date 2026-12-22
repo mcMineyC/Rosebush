@@ -267,6 +267,28 @@ fn main() {
         shot("10c-calendar-crowded-day"),
         act(|ui| tap(ui, 866., 44.)),
         shot("10c-calendar-crowded-week"),
+        // A month of five rows shows three events a day, and they have to fit.
+        act(|ui| {
+            let planner = ui.global::<Planner>();
+            planner.invoke_period_chosen(0);
+            planner.invoke_stepped(1);
+            while planner.get_days().row_count() != 35 {
+                planner.invoke_stepped(1);
+            }
+        }),
+        until("a full day", |ui| planned(ui, "Football")),
+        act(|ui| assert!(ui.global::<Planner>().get_days().iter().any(|day| day.number == "10" && day.events.row_count() == 3 && day.more == 0))),
+        shot("10c-calendar-full-day"),
+        // Events that are over are muted, but the lines of the hours must not show through.
+        act(|ui| {
+            let planner = ui.global::<Planner>();
+            planner.invoke_today_chosen();
+            planner.invoke_period_chosen(2);
+            planner.invoke_stepped(-1);
+        }),
+        until("yesterday", |ui| planned(ui, "Dentist")),
+        act(|ui| assert!(ui.global::<Planner>().get_blocks().iter().any(|block| block.event.title == "Dentist" && block.event.over))),
+        shot("10c-calendar-yesterday"),
         act(|ui| tap(ui, 538., 44.)),
         act(|ui| assert!(ui.global::<Planner>().get_shows_today(), "back to today")),
         act(|ui| tap(ui, 866., 44.)),

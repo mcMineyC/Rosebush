@@ -33,17 +33,17 @@ component PeriodButton inherits Rectangle {
 component EventChip inherits Rectangle {
     in property <CalendarEvent> event;
     border-radius: 6px;
-    background: CalendarColours.container(root.event.calendar);
-    opacity: root.event.over ? 55% : 100%;
-    Label { x: 8px; width: root.width - 12px; text: root.event.title; size: 14px; color: CalendarColours.on-container(root.event.calendar); }
+    background: CalendarColours.event(root.event.calendar, root.event.over);
+    Label { x: 8px; width: root.width - 12px; text: root.event.title; size: 14px; color: CalendarColours.on-event(root.event.calendar, root.event.over); }
 }
 
 // The events of a day that have no place among the hours, or that fit into a month.
 component EventChips {
     in property <PlannerDay> day;
-    for event[i] in root.day.events: EventChip { x: 0; y: i * 23px; width: 100%; height: 21px; event: event; }
+    // Three of these have to fit below the number in a month of five weeks: `room` in `src/planner.rs`.
+    for event[i] in root.day.events: EventChip { x: 0; y: i * 20px; width: 100%; height: 19px; event: event; }
     if root.day.more > 0: Label {
-        x: 8px; y: root.day.events.length * 23px; width: root.width - 12px; height: 21px;
+        x: 8px; y: root.day.events.length * 20px; width: root.width - 12px; height: 19px;
         vertical-alignment: center;
         text: "+" + root.day.more + " more"; size: 14px; weight: Theme.medium; color: MaterialPalette.on_surface_variant;
     }
@@ -88,14 +88,13 @@ component MonthGrid {
 
 component HourBlock inherits Rectangle {
     in property <PlannerBlock> block;
-    property <color> foreground: CalendarColours.on-container(root.block.event.calendar);
+    property <color> foreground: CalendarColours.on-event(root.block.event.calendar, root.block.event.over);
     // The time goes below the title, or beside it where only the width allows that.
     property <bool> detailed: root.height >= 50px;
     property <bool> beside: !root.detailed && root.width >= 420px;
     border-radius: 8px;
     clip: true;
-    background: CalendarColours.container(root.block.event.calendar);
-    opacity: root.block.event.over ? 55% : 100%;
+    background: CalendarColours.event(root.block.event.calendar, root.block.event.over);
     accessible-role: text;
     accessible-label: root.block.event.title + ", " + root.block.event.detail;
     Label { x: 8px; y: root.detailed ? 6px : (root.height - self.height) / 2; width: root.beside ? root.width / 2 - 12px : root.width - 12px; text: root.block.event.title; size: 16px; weight: Theme.medium; color: root.foreground; }
@@ -110,7 +109,7 @@ component HourGrid {
     property <length> hour: 60px;
     property <length> column-width: (root.width - root.gutter) / max(1, Planner.days.length);
     property <length> heading-height: root.headings ? 68px : 0px;
-    property <length> all-day-height: Planner.all-day-rows > 0 ? Planner.all-day-rows * 23px + 6px : 0px;
+    property <length> all-day-height: Planner.all-day-rows > 0 ? Planner.all-day-rows * 20px + 6px : 0px;
 
     for day[i] in Planner.days: Rectangle {
         x: root.gutter + i * root.column-width; y: 0; width: root.column-width; height: root.heading-height + root.all-day-height;
