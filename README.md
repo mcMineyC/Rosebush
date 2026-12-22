@@ -25,9 +25,24 @@ Open Settings, Network and enter the address and a long-lived access token
 Settings are kept in `~/.local/share/rosebush/settings.json`, readable only by you. Rosebud picks
 the light, thermostat, player and so on by itself; name others under `entities` in that file.
 
+Tap "Up next" on the Today page for a full-screen calendar by month, week or day. It shows the calendars of the
+dashboard, or all of them if the dashboard has none. Tap a day to open it.
+
 Home control shows the dashboard chosen in Settings, Network, and nothing else. Each section is one group.
 Two `custom:material-slider-card` in a section share one place. Icons come from the card, then the entity,
 then Home Assistant's own rules; `mdi:` and Material Symbols (`m3of:` and the like) are built in.
+
+### Routines
+
+Give one section of that dashboard the heading "Routines". It does not appear on Home control; its cards
+become the routines on the For you page, as long as their visibility conditions hold. If none do, that
+card disappears.
+
+- Tiles and buttons for scripts, scenes and buttons work, and so do cards whose tap action performs an action.
+  "Confirmation" asks for a second tap.
+- Conditions on the section and on conditional cards count too. Supported are state, numeric state, time,
+  user (the owner of the access token), location, screen, and, or, not. A card with any other
+  condition stays hidden, and Settings, Logs says so.
 
 ## Voice
 

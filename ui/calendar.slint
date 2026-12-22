@@ -6,6 +6,48 @@ import { CalendarDay, CalendarEvent } from "state.slint";
 import { AppIcons } from "icons.slint";
 import { Theme } from "theme.slint";
 
+// Each calendar keeps its own colour role.
+export global CalendarColours {
+    public pure function container(calendar: int) -> color {
+        mod(calendar, 4) == 0 ? MaterialPalette.primary_container
+            : mod(calendar, 4) == 1 ? MaterialPalette.tertiary_container
+            : mod(calendar, 4) == 2 ? MaterialPalette.secondary_container
+            : MaterialPalette.surface_container_highest
+    }
+    public pure function on-container(calendar: int) -> color {
+        mod(calendar, 4) == 0 ? MaterialPalette.on_primary_container
+            : mod(calendar, 4) == 1 ? MaterialPalette.on_tertiary_container
+            : mod(calendar, 4) == 2 ? MaterialPalette.on_secondary_container
+            : MaterialPalette.on_surface
+    }
+}
+
+// A date in large, with how much there is to do.
+export component DayHero inherits Card {
+    in property <string> title;
+    in property <string> number;
+    in property <string> month;
+    in property <int> count;
+    // Each step turns the shape a little.
+    in property <int> turn;
+    border-radius: Theme.corner-tile;
+    background: MaterialPalette.primary_container;
+    Label { x: 24px; y: 22px; width: parent.width - 48px; text: root.title; size: 28px; weight: Theme.medium; color: MaterialPalette.on_primary_container; }
+    Image {
+        y: 78px; width: 196px; height: 196px;
+        source: AppIcons.cookie;
+        colorize: MaterialPalette.primary;
+        // The shape has nine sides, so it looks the same after each ninth of a turn.
+        transform-rotation: root.turn * 40deg;
+        animate transform-rotation { duration: MaterialAnimations.emphasized_duration; easing: MaterialAnimations.emphasized_easing; }
+    }
+    Label { y: 78px; height: 196px; vertical-alignment: center; text: root.number; size: 88px; weight: Theme.medium; color: MaterialPalette.on_primary; }
+    Label { x: 24px; y: parent.height - 92px; width: parent.width - 48px; text: root.month; size: 28px; weight: Theme.medium; color: MaterialPalette.on_primary_container; }
+    Label { x: 24px; y: parent.height - 52px; width: parent.width - 48px; size: 18px; color: MaterialPalette.on_primary_container;
+        text: root.count == 0 ? "No events" : root.count == 1 ? "1 event" : root.count + " events";
+    }
+}
+
 component DayButton inherits Rectangle {
     in property <CalendarDay> day;
     in property <bool> selected;
@@ -47,19 +89,11 @@ component EventRow inherits Rectangle {
     in property <CalendarEvent> event;
     in property <bool> first;
     in property <bool> last;
-    // Each calendar keeps its own colour role.
-    property <int> role: mod(root.event.calendar, 4);
-    property <color> foreground: root.role == 0 ? MaterialPalette.on_primary_container
-        : root.role == 1 ? MaterialPalette.on_tertiary_container
-        : root.role == 2 ? MaterialPalette.on_secondary_container
-        : MaterialPalette.on_surface;
+    property <color> foreground: CalendarColours.on-container(root.event.calendar);
     property <length> top: root.first ? 24px : 6px;
     property <length> bottom: root.last ? 24px : 6px;
 
-    background: root.role == 0 ? MaterialPalette.primary_container
-        : root.role == 1 ? MaterialPalette.tertiary_container
-        : root.role == 2 ? MaterialPalette.secondary_container
-        : MaterialPalette.surface_container_highest;
+    background: CalendarColours.container(root.event.calendar);
     opacity: root.event.over ? 55% : 100%;
     border-top-left-radius: root.top;
     border-top-right-radius: root.top;
@@ -79,24 +113,9 @@ export component CalendarTile {
     // Go back to today once nobody is looking at another day any more.
     Timer { interval: 60s; running: root.chosen != 0; triggered => { root.chosen = 0; } }
 
-    Card {
+    DayHero {
         x: 0; y: 0; width: root.hero; height: 100%;
-        border-radius: Theme.corner-tile;
-        background: MaterialPalette.primary_container;
-        Label { x: 24px; y: 22px; width: parent.width - 48px; text: root.day.title; size: 28px; weight: Theme.medium; color: MaterialPalette.on_primary_container; }
-        Image {
-            y: 78px; width: 196px; height: 196px;
-            source: AppIcons.cookie;
-            colorize: MaterialPalette.primary;
-            // The shape has nine sides, so it looks the same after each ninth of a turn.
-            transform-rotation: root.chosen * 40deg;
-            animate transform-rotation { duration: MaterialAnimations.emphasized_duration; easing: MaterialAnimations.emphasized_easing; }
-        }
-        Label { y: 78px; height: 196px; vertical-alignment: center; text: root.day.number; size: 88px; weight: Theme.medium; color: MaterialPalette.on_primary; }
-        Label { x: 24px; y: parent.height - 92px; width: parent.width - 48px; text: root.day.month; size: 28px; weight: Theme.medium; color: MaterialPalette.on_primary_container; }
-        Label { x: 24px; y: parent.height - 52px; width: parent.width - 48px; size: 18px; color: MaterialPalette.on_primary_container;
-            text: root.day.events.length == 0 ? "No events" : root.day.events.length == 1 ? "1 event" : root.day.events.length + " events";
-        }
+        title: root.day.title; number: root.day.number; month: root.day.month; count: root.day.events.length; turn: root.chosen;
     }
 
     week := Rectangle {

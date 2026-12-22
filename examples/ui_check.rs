@@ -3,13 +3,18 @@
 #[path = "support/driver.rs"]
 mod driver;
 use driver::{act, after, down, mv, play, shot, tap, type_text, up};
-use rosebud::{Alerts, Home, Player, Setup};
-use slint::ComponentHandle;
+use rosebud::{Alerts, Home, Player, Routine, Setup};
+use slint::{ComponentHandle, ModelRc, VecModel};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn main() {
     let folder = driver::output_folder();
     let shot = |name| shot(&folder, name);
     let ui = rosebud::create().unwrap();
+    let runs = Rc::new(RefCell::new(Vec::new()));
+    let list = runs.clone();
+    ui.global::<Home>().on_request_routine(move |index| list.borrow_mut().push(index));
     let steps = vec![
         shot("1-for-you"),
         act(|ui| tap(ui, 900., 278.)),
@@ -17,7 +22,19 @@ fn main() {
         act(|ui| tap(ui, 832., 278.)),
         act(|ui| assert_eq!(ui.global::<Home>().get_target_temperature(), 21, "lower temperature")),
         act(|ui| tap(ui, 836., 430.)),
-        act(|ui| assert!(ui.global::<Home>().get_routine_done(), "routine runs")),
+        { let ran = runs.clone(); act(move |_| assert_eq!(ran.take(), [0], "routine runs")) },
+        // Two share the card. The one that wants a confirmation needs a second tap.
+        act(|ui| show_routines(ui, &[("Good night", false), ("Leaving", true)])),
+        act(|ui| tap(ui, 760., 476.)),
+        shot("1b-two-routines"),
+        { let ran = runs.clone(); act(move |ui| { assert!(ran.take().is_empty(), "asks first"); tap(ui, 760., 476.); }) },
+        { let ran = runs.clone(); act(move |_| assert_eq!(ran.take(), [1], "second tap runs it")) },
+        act(|ui| show_routines(ui, &[("Good night", false), ("Leaving", false), ("Movie night", false), ("Reading", false)])),
+        shot("1c-four-routines"),
+        act(|ui| show_routines(ui, &[])),
+        act(|ui| tap(ui, 836., 430.)),
+        { let ran = runs.clone(); act(move |ui| { assert!(ran.take().is_empty()); assert_eq!(ui.get_page(), 1, "without routines, the next event has their place"); ui.set_page(0); }) },
+        shot("1d-no-routines"),
         act(|ui| tap(ui, 625., 45.)),
         act(|ui| assert_eq!(ui.get_page(), 3, "tap on the scaled Home control tab")),
         shot("2-home-control"),
@@ -98,6 +115,11 @@ fn main() {
         act(|ui| assert!(!ui.global::<Setup>().get_open(), "close button")),
     ];
     play(&ui, steps);
+}
+
+fn show_routines(ui: &rosebud::MainWindow, routines: &[(&str, bool)]) {
+    let routine = |(title, confirm): &(&str, bool)| Routine { title: (*title).into(), status: "Tap to run".into(), clickable: true, confirm: *confirm, glyph: "\u{f059c}".into(), glyph_font: "Material Design Icons".into() };
+    ui.global::<Home>().set_routines(ModelRc::new(VecModel::from_iter(routines.iter().map(routine))));
 }
 
 fn drag_up() -> driver::Step {

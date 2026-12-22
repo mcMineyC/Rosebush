@@ -8,7 +8,7 @@ mod service;
 mod mock;
 use driver::{act, after, down, mv, play, shot, tap, type_text, until, up};
 use mock::{Mock, TOKEN};
-use rosebud::{Agenda, Alerts, Clock, Home, Player, Setup, Voice, settings::Settings};
+use rosebud::{Agenda, Alerts, Clock, Home, Planner, Player, Setup, Voice, settings::Settings};
 use serde_json::json;
 use slint::{ComponentHandle, Model};
 use std::cell::RefCell;
@@ -24,6 +24,12 @@ fn post_notification(token: &str, title: &str, message: &str) -> u16 {
         .json(&json!({"title": title, "message": message}))
         .send();
     response.unwrap().status().as_u16()
+}
+
+/// Whether the full-screen calendar shows this event.
+fn planned(ui: &rosebud::MainWindow, title: &str) -> bool {
+    let planner = ui.global::<Planner>();
+    planner.get_days().iter().any(|day| day.events.iter().any(|event| event.title == title)) || planner.get_blocks().iter().any(|block| block.event.title == title)
 }
 
 fn main() {
@@ -115,8 +121,25 @@ fn main() {
         act(|ui| tap(ui, 836., 430.)),
     ];
     steps.extend(calls(vec![("script.turn_on", json!({"entity_id": ["script.good_morning"]}))]));
+    let routines = |ui: &rosebud::MainWindow| ui.global::<Home>().get_routines().iter().map(|routine| routine.title.to_string()).collect::<Vec<_>>();
     steps.extend([
-        act(|ui| assert!(ui.global::<Home>().get_routine_done())),
+        until("the last run", |ui| ui.global::<Home>().get_routines().row_data(0).unwrap().status.starts_with("Ran ")),
+        act(move |ui| assert_eq!(routines(ui), ["Good morning"], "only what its conditions allow")),
+        // Conditions follow the home.
+        with!(mock, act(move |_| mock.change("input_boolean.away", |state| state["state"] = "off".into()))),
+        until("another routine", move |ui| routines(ui) == ["Good morning", "Leaving"]),
+        shot("04b-two-routines"),
+        act(|ui| tap(ui, 760., 476.)),
+        with!(mock, after(400, move |ui| {
+            assert_eq!(mock.take_calls(), [], "asks first");
+            tap(ui, 760., 476.);
+        })),
+    ]);
+    steps.extend(calls(vec![("script.turn_on", json!({"entity_id": "script.leaving"}))]));
+    steps.extend([
+        with!(mock, act(move |_| mock.change("input_boolean.routines", |state| state["state"] = "off".into()))),
+        until("no routines", move |ui| routines(ui).is_empty()),
+        shot("04c-no-routines"),
         act(|ui| tap(ui, 625., 45.)),
         act(|ui| assert_eq!(ui.get_page(), 3)),
         shot("05-home-control"),
@@ -212,8 +235,63 @@ fn main() {
     steps.push(shot("09-media"));
     let (token, token_again, crashing) = (notify_token.clone(), notify_token.clone(), service.clone());
     steps.extend([
+        // The failure banner may still cover the tabs.
+        act(|ui| ui.global::<Alerts>().set_banner_title("".into())),
         act(|ui| tap(ui, 310., 45.)),
         shot("10-today"),
+        // Up next opens the full-screen calendar.
+        act(|ui| tap(ui, 700., 200.)),
+        act(|ui| assert!(ui.global::<Planner>().get_open(), "up next opens the calendar")),
+        until("this month", |ui| planned(ui, "Bin day") && ui.global::<Planner>().get_note() == ""),
+        act(|ui| assert_eq!((ui.global::<Planner>().get_period(), ui.global::<Planner>().get_shows_today()), (0, true))),
+        shot("10b-calendar-month"),
+        act(|ui| tap(ui, 688., 44.)),
+        act(|ui| assert!(!ui.global::<Planner>().get_shows_today(), "next month")),
+        until("events of next month", |ui| planned(ui, "Holiday")),
+        shot("10c-calendar-next-month"),
+        // A crowded day: overlapping events stand side by side, and all of them are counted.
+        act(|ui| {
+            let planner = ui.global::<Planner>();
+            let day = planner.get_days().iter().position(|day| day.number == "15").unwrap();
+            assert_eq!(planner.get_days().row_data(day).unwrap().count, 5);
+            // The grid of days: 7 columns from (24, 112), as many rows as weeks down to 584.
+            let (column, week, weeks) = (day % 7, day / 7, planner.get_days().row_count() / 7);
+            tap(ui, 24. + 140. * (column as f32 + 0.5), 112. + 476. / weeks as f32 * (week as f32 + 0.5));
+        }),
+        act(|ui| {
+            let planner = ui.global::<Planner>();
+            let day = planner.get_days().row_data(0).unwrap();
+            assert_eq!((planner.get_period(), day.number.as_str(), day.count), (2, "15", 5), "a tap on a day shows it");
+            assert_eq!(planner.get_blocks().iter().map(|block| (block.lane, block.lanes)).collect::<Vec<_>>(), [(0, 2), (1, 2), (1, 2), (0, 1)]);
+        }),
+        shot("10c-calendar-crowded-day"),
+        act(|ui| tap(ui, 866., 44.)),
+        shot("10c-calendar-crowded-week"),
+        act(|ui| tap(ui, 538., 44.)),
+        act(|ui| assert!(ui.global::<Planner>().get_shows_today(), "back to today")),
+        act(|ui| tap(ui, 866., 44.)),
+        act(|ui| {
+            let planner = ui.global::<Planner>();
+            assert_eq!((planner.get_period(), planner.get_days().row_count(), planner.get_hours().row_count()), (1, 7, 24));
+        }),
+        shot("10d-calendar-week"),
+        // Today's heading leads to today, and the arrow to tomorrow.
+        act(|ui| tap(ui, 24. + 64. + 130.3 * (ui.global::<Planner>().get_now_column() as f32 + 0.5), 130.)),
+        act(|ui| {
+            let planner = ui.global::<Planner>();
+            assert_eq!((planner.get_period(), planner.get_shows_today(), planner.get_all_day_rows()), (2, true, 1));
+        }),
+        act(|ui| tap(ui, 688., 44.)),
+        until("tomorrow", |ui| planned(ui, "Swimming lesson")),
+        act(|ui| {
+            let planner = ui.global::<Planner>();
+            let block = planner.get_blocks().row_data(0).unwrap();
+            assert_eq!((planner.get_days().row_data(0).unwrap().title.as_str(), block.event.title.as_str(), block.start, block.length), ("Tomorrow", "Swimming lesson", 16 * 60, 45));
+            assert_eq!(planner.get_days().row_data(0).unwrap().count, 1);
+        }),
+        shot("10e-calendar-day"),
+        act(|ui| tap(ui, 52., 44.)),
+        act(|ui| assert!(!ui.global::<Planner>().get_open() && ui.get_page() == 1, "back on Today")),
         // Notifications from Home Assistant over HTTP and through Browser Mod.
         after(6000, |ui| assert_eq!(ui.global::<Alerts>().get_banner_title(), "", "the banner goes away")),
         act(|_| assert_eq!(post_notification("nope", "Bad", "Bad"), 401)),

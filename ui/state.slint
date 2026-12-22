@@ -34,6 +34,8 @@ export struct DashTile {
 }
 export struct DashGroup { x: length, y: length, width: length, height: length }
 export struct DashHeading { text: string, x: length, y: length, width: length }
+// `confirm` asks for a second tap.
+export struct Routine { title: string, status: string, glyph: string, glyph-font: string, clickable: bool, confirm: bool }
 export struct DashBadge { glyph: string, glyph-font: string, text: string, on: bool }
 
 export global Home {
@@ -54,9 +56,8 @@ export global Home {
     in-out property <int> target-maximum: 30;
     in-out property <string> climate-status: "Heating";
 
-    in-out property <bool> routine-available: true;
-    in-out property <string> routine-name: "Good morning";
-    in-out property <bool> routine-done;
+    // From the dashboard's "Routines" section, as far as their conditions hold. Empty hides the card.
+    in-out property <[Routine]> routines: [{ title: "Good morning", status: "Tap to run", glyph: "\u{f059c}", glyph-font: "Material Design Icons", clickable: true }];
 
     in-out property <[DashBadge]> badges: [
         { glyph: "\u{f0238}", glyph-font: "Material Design Icons", text: "12 days" },
@@ -112,7 +113,7 @@ export global Home {
     callback request-level(string, float);
     callback request-colour(string, int);
     callback request-temperature(string, int);
-    callback request-routine();
+    callback request-routine(int);
     callback request-tile(string);
     callback brightness-changed(float);
 
@@ -144,10 +145,6 @@ export global Home {
         root.target-temperature = target;
         root.request-temperature(root.climate-entity, target);
     }
-    public function run-routine() {
-        root.routine-done = true;
-        root.request-routine();
-    }
     public function set-brightness(level: float) {
         root.screen-brightness = level;
         root.brightness-changed(level);
@@ -162,6 +159,34 @@ export global Agenda {
     in-out property <string> next-title: "Design catch-up";
     in-out property <string> next-detail: "30 min";
     in-out property <string> glance: "Next: Design catch-up";
+}
+
+// A day on the full-screen calendar. `more` events did not fit into `events`.
+export struct PlannerDay { title: string, weekday: string, number: string, month: string, today: bool, outside: bool, count: int, events: [CalendarEvent], more: int }
+// An event among the hours. Times are minutes; events at the same time share a column in lanes.
+export struct PlannerBlock { event: CalendarEvent, column: int, start: int, length: int, lane: int, lanes: int }
+
+// The full-screen calendar. It has no sample data; `src/planner.rs` fills it.
+export global Planner {
+    in-out property <bool> open;
+    // 0 month, 1 week, 2 day.
+    in-out property <int> period;
+    in-out property <string> title;
+    in-out property <string> note;
+    in-out property <bool> shows-today: true;
+    in-out property <[PlannerDay]> days;
+    in-out property <[PlannerBlock]> blocks;
+    in-out property <int> all-day-rows;
+    in-out property <[string]> hours;
+    in-out property <int> now-column: -1;
+    in-out property <int> now;
+
+    callback opened();
+    callback closed();
+    callback period-chosen(int);
+    callback stepped(int);
+    callback today-chosen();
+    callback day-chosen(int);
 }
 
 export global Player {

@@ -1,0 +1,197 @@
+// The full-screen calendar: a month as a grid of days, a week or a day by the hour.
+// `src/planner.rs` decides what goes where.
+import { MaterialPalette, MaterialAnimations, StateLayerArea, TonalButton, TonalIconButton } from "@material";
+import { Label } from "tiles.slint";
+import { CalendarColours, DayHero } from "calendar.slint";
+import { Planner, PlannerDay, PlannerBlock, CalendarEvent } from "state.slint";
+import { AppIcons } from "icons.slint";
+import { Theme } from "theme.slint";
+
+component PeriodButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> first;
+    in property <bool> last;
+    callback clicked;
+    property <length> inner: root.selected ? 28px : 8px;
+    property <color> foreground: root.selected ? MaterialPalette.on_primary : MaterialPalette.on_surface;
+    background: root.selected ? MaterialPalette.primary : MaterialPalette.surface_container_highest;
+    border-top-left-radius: root.first ? 28px : root.inner;
+    border-bottom-left-radius: root.first ? 28px : root.inner;
+    border-top-right-radius: root.last ? 28px : root.inner;
+    border-bottom-right-radius: root.last ? 28px : root.inner;
+    animate background { duration: MaterialAnimations.standard_accelerate_duration; }
+    animate inner { duration: MaterialAnimations.standard_decelerate_duration; easing: MaterialAnimations.standard_easing; }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    Label { text: root.text; size: 18px; weight: Theme.medium; color: root.foreground; }
+    StateLayerArea { width: 100%; height: 100%; border_radius: 28px; color: root.foreground; clicked => { root.clicked(); } }
+}
+
+component EventChip inherits Rectangle {
+    in property <CalendarEvent> event;
+    border-radius: 6px;
+    background: CalendarColours.container(root.event.calendar);
+    opacity: root.event.over ? 55% : 100%;
+    Label { x: 8px; width: root.width - 12px; text: root.event.title; size: 14px; color: CalendarColours.on-container(root.event.calendar); }
+}
+
+// The events of a day that have no place among the hours, or that fit into a month.
+component EventChips {
+    in property <PlannerDay> day;
+    for event[i] in root.day.events: EventChip { x: 0; y: i * 23px; width: 100%; height: 21px; event: event; }
+    if root.day.more > 0: Label {
+        x: 8px; y: root.day.events.length * 23px; width: root.width - 12px; height: 21px;
+        vertical-alignment: center;
+        text: "+" + root.day.more + " more"; size: 14px; weight: Theme.medium; color: MaterialPalette.on_surface_variant;
+    }
+}
+
+// The number of a day, in a circle if it is today.
+component DayNumber inherits Rectangle {
+    in property <PlannerDay> day;
+    in property <length> size;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: root.day.today ? MaterialPalette.primary : transparent;
+    Label { text: root.day.number; size: root.size; weight: Theme.medium; color: root.day.today ? MaterialPalette.on_primary : root.day.outside ? MaterialPalette.on_surface_variant : MaterialPalette.on_surface; }
+}
+
+component MonthGrid {
+    property <int> weeks: Planner.days.length / 7;
+    property <length> cell-width: (root.width + 4px) / 7;
+    property <length> cell-height: (root.height - 24px) / max(1, root.weeks);
+
+    for day[i] in Planner.days: Rectangle {
+        property <int> weekday: mod(i, 7);
+        property <int> week: floor(i / 7);
+        x: self.weekday * root.cell-width; y: 28px + self.week * root.cell-height;
+        width: root.cell-width - 4px; height: root.cell-height - 4px;
+        background: day.outside ? MaterialPalette.surface_container_low : MaterialPalette.surface_container_high;
+        border-radius: 8px;
+        border-top-left-radius: i == 0 ? 24px : 8px;
+        border-top-right-radius: i == 6 ? 24px : 8px;
+        border-bottom-left-radius: self.weekday == 0 && self.week == root.weeks - 1 ? 24px : 8px;
+        border-bottom-right-radius: i == Planner.days.length - 1 ? 24px : 8px;
+        accessible-role: button;
+        accessible-label: day.weekday + " " + day.month + " " + day.number + ", " + day.count + " events";
+        accessible-action-default => { Planner.day-chosen(i); }
+
+        if self.week == 0: Label { y: -26px; text: day.weekday; size: 16px; weight: Theme.medium; color: MaterialPalette.on_surface_variant; }
+        DayNumber { x: (parent.width - self.width) / 2; y: 2px; width: 26px; day: day; size: 16px; }
+        EventChips { x: 4px; y: 29px; width: parent.width - 8px; height: parent.height - 30px; day: day; opacity: day.outside ? 60% : 100%; }
+        StateLayerArea { width: 100%; height: 100%; border_radius: 8px; color: MaterialPalette.on_surface; clicked => { Planner.day-chosen(i); } }
+    }
+}
+
+component HourBlock inherits Rectangle {
+    in property <PlannerBlock> block;
+    property <color> foreground: CalendarColours.on-container(root.block.event.calendar);
+    // The time goes below the title, or beside it where only the width allows that.
+    property <bool> detailed: root.height >= 50px;
+    property <bool> beside: !root.detailed && root.width >= 420px;
+    border-radius: 8px;
+    clip: true;
+    background: CalendarColours.container(root.block.event.calendar);
+    opacity: root.block.event.over ? 55% : 100%;
+    accessible-role: text;
+    accessible-label: root.block.event.title + ", " + root.block.event.detail;
+    Label { x: 8px; y: root.detailed ? 6px : (root.height - self.height) / 2; width: root.beside ? root.width / 2 - 12px : root.width - 12px; text: root.block.event.title; size: 16px; weight: Theme.medium; color: root.foreground; }
+    if root.beside: Label { x: root.width / 2; width: root.width / 2 - 12px; horizontal-alignment: right; text: root.block.event.detail; size: 14px; color: root.foreground; }
+    if root.detailed: Label { x: 8px; y: 27px; width: root.width - 12px; text: root.block.event.detail; size: 14px; color: root.foreground; }
+}
+
+component HourGrid {
+    // The heading of a column shows its day in full.
+    in property <bool> headings;
+    property <length> gutter: 64px;
+    property <length> hour: 60px;
+    property <length> column-width: (root.width - root.gutter) / max(1, Planner.days.length);
+    property <length> heading-height: root.headings ? 68px : 0px;
+    property <length> all-day-height: Planner.all-day-rows > 0 ? Planner.all-day-rows * 23px + 6px : 0px;
+
+    for day[i] in Planner.days: Rectangle {
+        x: root.gutter + i * root.column-width; y: 0; width: root.column-width; height: root.heading-height + root.all-day-height;
+        if root.headings: Rectangle {
+            y: 0; height: 64px;
+            accessible-role: button;
+            accessible-label: day.weekday + " " + day.month + " " + day.number + ", " + day.count + " events";
+            accessible-action-default => { Planner.day-chosen(i); }
+            Label { y: 0; text: day.weekday; size: 16px; weight: Theme.medium; color: day.today ? MaterialPalette.primary : MaterialPalette.on_surface_variant; }
+            DayNumber { y: 22px; width: 40px; day: day; size: 24px; }
+            StateLayerArea { width: 100%; height: 100%; border_radius: 16px; color: MaterialPalette.on_surface; clicked => { Planner.day-chosen(i); } }
+        }
+        EventChips { x: 2px; y: root.heading-height; width: parent.width - 4px; height: root.all-day-height; day: day; }
+    }
+
+    Rectangle {
+        y: root.heading-height + root.all-day-height; width: 100%; height: root.height - self.y;
+        border-radius: 24px;
+        clip: true;
+        background: MaterialPalette.surface_container_low;
+        list := Flickable {
+            width: 100%; height: 100%;
+            content-width: self.width;
+            content-height: 24 * root.hour;
+
+            for label[i] in Planner.hours: Rectangle {
+                x: 0; y: i * root.hour; width: list.width; height: 1px;
+                background: i == 0 ? transparent : MaterialPalette.outline_variant.with-alpha(50%);
+                Label { x: 0; y: 6px; width: root.gutter - 8px; horizontal-alignment: right; text: label; size: 14px; color: MaterialPalette.on_surface_variant; }
+            }
+            for day[i] in Planner.days: Rectangle {
+                x: root.gutter + i * root.column-width; y: 0; width: 1px; height: 24 * root.hour;
+                background: MaterialPalette.outline_variant.with-alpha(50%);
+            }
+            for block in Planner.blocks: HourBlock {
+                property <length> lane-width: (root.column-width - 5px) / max(1, block.lanes);
+                x: root.gutter + block.column * root.column-width + 3px + block.lane * self.lane-width;
+                y: block.start / 60 * root.hour + 1px;
+                width: self.lane-width - 2px;
+                height: block.length / 60 * root.hour - 2px;
+                block: block;
+            }
+            // The time now.
+            if Planner.now-column >= 0: Rectangle {
+                x: root.gutter + Planner.now-column * root.column-width; y: Planner.now / 60 * root.hour - 1px;
+                width: root.column-width; height: 2px;
+                background: MaterialPalette.error;
+                Rectangle { x: -5px; y: -4px; width: 10px; height: 10px; border-radius: 5px; background: MaterialPalette.error; }
+            }
+        }
+    }
+
+    // Start a little before now, or in the morning, and stay there when the week changes.
+    init => {
+        list.content-y = -clamp((Planner.now-column >= 0 ? Planner.now / 60 - 1.5 : 7.5) * root.hour, 0px, 24 * root.hour - list.height);
+    }
+}
+
+export component PlannerScreen inherits Rectangle {
+    background: MaterialPalette.background;
+    TouchArea { }
+
+    TonalIconButton { x: 24px; y: 16px; width: 56px; height: 56px; icon: AppIcons.close; accessible-label: "Close calendar"; clicked => { Planner.open = false; Planner.closed(); } }
+    Label { x: 100px; y: Planner.note == "" ? 27px : 15px; width: 380px; text: Planner.title; size: 28px; weight: Theme.medium; }
+    Label { x: 100px; y: 51px; width: 380px; text: Planner.note; size: 16px; color: MaterialPalette.on_surface_variant; }
+
+    if !Planner.shows-today: TonalButton { x: 492px; y: 20px; width: 92px; height: 48px; text: "Today"; clicked => { Planner.today-chosen(); } }
+    TonalIconButton { x: 596px; y: 16px; width: 56px; height: 56px; icon: AppIcons.chevron-left; accessible-label: "Back"; clicked => { Planner.stepped(-1); } }
+    TonalIconButton { x: 660px; y: 16px; width: 56px; height: 56px; icon: AppIcons.chevron-right; accessible-label: "Forward"; clicked => { Planner.stepped(1); } }
+    for text[i] in ["Month", "Week", "Day"]: PeriodButton {
+        x: 732px + i * 90px; y: 16px; width: 88px; height: 56px;
+        text: text; selected: Planner.period == i; first: i == 0; last: i == 2;
+        clicked => { Planner.period-chosen(i); }
+    }
+
+    if Planner.period == 0: MonthGrid { x: 24px; y: 84px; width: 976px; height: 500px; }
+    if Planner.period == 1: HourGrid { x: 24px; y: 88px; width: 976px; height: 496px; headings: true; }
+    if Planner.period == 2: DayHero {
+        x: 24px; y: 88px; width: 256px; height: 496px;
+        property <PlannerDay> day: Planner.days[0];
+        title: self.day.title; number: self.day.number; month: self.day.month; count: self.day.count;
+    }
+    if Planner.period == 2: HourGrid { x: 288px; y: 88px; width: 712px; height: 496px; }
+}

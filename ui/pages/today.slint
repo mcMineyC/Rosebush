@@ -1,6 +1,6 @@
 import { MaterialPalette, Icon } from "@material";
 import { Card, Label } from "../tiles.slint";
-import { Clock, Agenda } from "../state.slint";
+import { Clock, Agenda, Planner } from "../state.slint";
 import { AppIcons } from "../icons.slint";
 import { Theme } from "../theme.slint";
 
@@ -17,6 +17,12 @@ export component TodayPage {
     }
     Card {
         x: 408px; y: 0; width: 464px; height: 252px;
+        clickable: true;
+        accessible-role: button;
+        accessible-label: "Up next, " + Agenda.next-title + ". Opens the calendar";
+        accessible-action-default => { self.clicked(); }
+        // Opening it first lets the calendar appear together with its days.
+        clicked => { Planner.opened(); Planner.open = true; }
         Label { x: 28px; y: 28px; text: "UP NEXT"; size: 16px; weight: Theme.medium; color: MaterialPalette.on_surface_variant; }
         Icon { x: 408px; y: 26px; width: 28px; source: AppIcons.today; }
         Label { x: 28px; y: 62px; text: Agenda.next-time; size: 48px; weight: Theme.medium; }

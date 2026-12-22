@@ -2,8 +2,11 @@
 use crate::clock;
 use crate::home_assistant::{Card, Client, Error, Session, parse_badges, parse_dashboard};
 use crate::model::{Connection, IconRules, Model};
+use crate::planner::month_range;
 use crate::settings::Settings;
 use crate::{Backend, MainWindow};
+use chrono::NaiveDate;
+use crate::visibility;
 use serde_json::{Value, json};
 use slint::ComponentHandle;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,6 +18,8 @@ const RETRY: Duration = Duration::from_secs(5);
 const PING_EVERY: Duration = Duration::from_secs(30);
 const SILENCE_LIMIT: Duration = Duration::from_secs(70);
 const CALENDARS_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Calendars that reload vanish for a moment, and several change at once.
+const CALENDARS_SETTLE: Duration = Duration::from_secs(2);
 const CLOCK_EVERY: Duration = Duration::from_secs(60 * 60);
 
 pub struct Shared {
@@ -96,6 +101,8 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
     if let Err(error) = session.call(json!({"type": "subscribe_events", "event_type": "lovelace_updated"}))? {
         log::warn!("Dashboard edits will not show until the next connection: {error}");
     }
+    // Cards can be for some users only.
+    let user = session.call(json!({"type": "auth/current_user"}))?.unwrap_or_default();
     let states = session.call(json!({"type": "get_states"}))??;
     let (cards, badges) = fetch_cards(&mut session, &settings.dashboard_path)?;
     let icons = fetch_icons(&mut session)?;
@@ -117,6 +124,7 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
         model.states = states.as_array().into_iter().flatten().filter_map(|state| Some((state["entity_id"].as_str()?.to_owned(), state.clone()))).collect();
         (model.cards, model.badges, model.icons) = (cards, badges, icons);
         model.dashboards = dashboards;
+        model.user = user["id"].as_str().unwrap_or_default().to_owned();
         model.connection = Connection::Connected;
         log::info!("Connected to Home Assistant: {} entities, {} dashboard cards", model.states.len(), model.cards.len());
         model.calendars()
@@ -137,7 +145,7 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
             } else if event["event_type"] == "state_changed" {
                 if apply_change(&mut shared.model(), &event["data"]) {
                     // A calendar changes state when an event starts, ends or is edited.
-                    calendars_at = Instant::now().checked_sub(CALENDARS_EVERY).unwrap_or(calendars_at);
+                    calendars_at = Instant::now().checked_sub(CALENDARS_EVERY - CALENDARS_SETTLE).unwrap_or(calendars_at);
                 }
                 shared.refresh();
             } else if event["event_type"] == "lovelace_updated" {
@@ -188,7 +196,15 @@ fn fetch_cards(session: &mut Session, path: &str) -> Result<(Vec<Card>, Vec<Valu
     // The default dashboard has no path of its own.
     let path = if path.is_empty() || path == "lovelace" { Value::Null } else { path.into() };
     Ok(match session.call(json!({"type": "lovelace/config", "url_path": path}))? {
-        Ok(config) => (parse_dashboard(&config), parse_badges(&config)),
+        Ok(config) => {
+            let cards = parse_dashboard(&config);
+            for card in cards.iter().filter(|card| card.routine) {
+                for kind in visibility::unknown_kinds(&card.visibility) {
+                    log::warn!("The routine {} stays hidden: Rosebud does not know \"{kind}\" conditions", card.title.as_deref().or(card.entities.first().map(String::as_str)).unwrap_or("without a name"));
+                }
+            }
+            (cards, parse_badges(&config))
+        }
         Err(error) => {
             // Home Assistant has no stored cards for a dashboard that it generates itself.
             log::warn!("No cards from this dashboard: {error}");
@@ -246,10 +262,48 @@ fn update_clock(client: &Client) {
 fn refresh_calendars(shared: &Arc<Shared>, generation: u64, client: &Client, calendars: Vec<String>) {
     let (shared, client) = (shared.clone(), client.clone());
     thread::spawn(move || {
-        let events = client.calendar_events(&calendars);
-        if shared.is_current(generation) {
-            shared.model().events.extend(events);
-            shared.refresh();
+        let today = clock::now().date_naive();
+        let events = client.calendar_events(&calendars, today, 7);
+        if !shared.is_current(generation) {
+            return;
+        }
+        shared.model().events.extend(events);
+        shared.refresh();
+        let month = shared.model().planner.month_to_fetch(today, true);
+        if let Some(month) = month {
+            fetch_month(&shared, generation, Some(&client), month, &calendars);
         }
     });
+}
+
+/// Fetches the month that the full-screen calendar shows, unless it is there already.
+pub fn fetch_shown_month(shared: &Arc<Shared>, settings: Settings) {
+    let generation = shared.generation.load(Ordering::Acquire);
+    let (month, calendars) = {
+        let mut model = shared.model();
+        // Connecting fetches it too.
+        if model.connection != Connection::Connected {
+            return;
+        }
+        let Some(month) = model.planner.month_to_fetch(clock::now().date_naive(), false) else { return };
+        (month, model.calendars())
+    };
+    let shared = shared.clone();
+    thread::spawn(move || {
+        let client = Client::new(&settings.home_assistant_url, &settings.home_assistant_token);
+        if let Err(error) = &client {
+            log::error!("{error}");
+        }
+        fetch_month(&shared, generation, client.ok().as_ref(), month, &calendars);
+    });
+}
+
+fn fetch_month(shared: &Arc<Shared>, generation: u64, client: Option<&Client>, month: NaiveDate, calendars: &[String]) {
+    let (first, days) = month_range(month);
+    let events = client.map(|client| client.calendar_events(calendars, first, days)).unwrap_or_default();
+    let complete = client.is_some() && events.len() == calendars.len();
+    if shared.is_current(generation) {
+        shared.model().planner.fetched(month, events, complete);
+        shared.refresh();
+    }
 }

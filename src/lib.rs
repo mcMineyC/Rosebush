@@ -6,9 +6,11 @@ pub mod icons;
 pub mod logging;
 pub mod model;
 pub mod notifications;
+pub mod planner;
 pub mod settings;
 pub mod sync;
 pub mod theme;
+mod visibility;
 
 slint::include_modules!();
 

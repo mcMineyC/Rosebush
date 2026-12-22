@@ -4,6 +4,42 @@ import { Home, Clock, Player, Agenda } from "../state.slint";
 import { AppIcons } from "../icons.slint";
 import { Theme } from "../theme.slint";
 
+component RoutineTile inherits Tile {
+    in property <bool> confirm;
+    in property <string> state;
+    callback run;
+    property <bool> asking;
+    background: MaterialPalette.tertiary_container;
+    foreground: MaterialPalette.on_tertiary_container;
+    status: root.asking ? "Tap again" : root.state;
+    clicked => {
+        if root.confirm && !root.asking {
+            root.asking = true;
+        } else {
+            root.asking = false;
+            root.run();
+        }
+    }
+    Timer { interval: 4s; running: root.asking; triggered => { root.asking = false; } }
+}
+
+// One routine fills the card, two share it, and more scroll.
+component RoutinesCard inherits Flickable {
+    property <int> count: Home.routines.length;
+    property <length> gap: root.count > 2 ? 8px : 12px;
+    // With more than two, the third one peeks out.
+    property <length> tile: root.count > 2 ? 72px : (root.height - (root.count - 1) * root.gap) / max(1, root.count);
+    content-width: root.width;
+    content-height: root.count * (root.tile + root.gap) - root.gap;
+    for routine[i] in Home.routines: RoutineTile {
+        x: 0; y: i * (root.tile + root.gap); width: root.width; height: root.tile;
+        border-radius: min(Theme.corner-tile, self.height / 2);
+        glyph: routine.glyph; glyph-font: routine.glyph-font;
+        title: routine.title; state: routine.status; clickable: routine.clickable; confirm: routine.confirm;
+        run => { Home.request-routine(i); }
+    }
+}
+
 export component ForYouPage {
     callback open-media;
     callback open-today;
@@ -48,22 +84,15 @@ export component ForYouPage {
         Label { x: 96px; y: 122px; text: !Player.available ? "" : Player.playing ? "Now playing" : "Paused"; size: 18px; }
     }
     Card {
-        x: 408px; y: 248px; width: 224px; height: 180px;
+        // Takes the place of the routines when there are none.
+        x: 408px; y: 248px; width: Home.routines.length > 0 ? 224px : 464px; height: 180px;
         clickable: true;
         background: MaterialPalette.secondary_container;
         clicked => { root.open-today(); }
         Label { x: 20px; y: 22px; text: "UP NEXT"; size: 14px; weight: Theme.medium; color: MaterialPalette.on_secondary_container; }
-        Icon { x: 180px; y: 20px; width: 24px; source: AppIcons.today; colorize: MaterialPalette.on_secondary_container; }
+        Icon { x: parent.width - 44px; y: 20px; width: 24px; source: AppIcons.today; colorize: MaterialPalette.on_secondary_container; }
         Label { x: 20px; y: 50px; text: Agenda.next-time; size: 28px; weight: Theme.medium; color: MaterialPalette.on_secondary_container; }
-        Label { x: 20px; y: 126px; width: 184px; text: Agenda.next-title; size: 20px; color: MaterialPalette.on_secondary_container; }
+        Label { x: 20px; y: 126px; width: parent.width - 40px; text: Agenda.next-title; size: 20px; color: MaterialPalette.on_secondary_container; }
     }
-    Tile {
-        x: 648px; y: 248px; width: 224px; height: 180px;
-        clickable: Home.routine-available;
-        icon: Home.routine-done ? AppIcons.check : AppIcons.wb-twilight;
-        title: Home.routine-name; status: !Home.routine-available ? "Not set up" : Home.routine-done ? "Done" : "Start routine";
-        background: MaterialPalette.tertiary_container;
-        foreground: MaterialPalette.on_tertiary_container;
-        clicked => { Home.run-routine(); }
-    }
+    if Home.routines.length > 0: RoutinesCard { x: 648px; y: 248px; width: 224px; height: 180px; }
 }

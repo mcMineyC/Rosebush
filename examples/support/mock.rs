@@ -124,6 +124,7 @@ impl Mock {
             };
             let id = message["id"].clone();
             let result = match message["type"].as_str().unwrap_or_default() {
+                "auth/current_user" => Ok(json!({"id": "display", "name": "Display"})),
                 "ping" => {
                     send(&mut socket, json!({"id": id, "type": "pong"}))?;
                     continue;
@@ -193,10 +194,27 @@ impl Mock {
             ("200 OK", "text/plain", now.to_rfc3339().into_bytes())
         } else if path.starts_with("/api/calendars/calendar.family") {
             let at = |days, time: &str| format!("{}T{time}{}", (now + chrono::Days::new(days)).format("%Y-%m-%d"), now.format("%:z"));
-            let events = json!([
+            let today = now.date_naive();
+            let next_month = (today - chrono::Days::new(chrono::Datelike::day0(&today).into()) + chrono::Months::new(1) + chrono::Days::new(14)).to_string();
+            let next = |time: &str| format!("{next_month}T{time}:00{}", now.format("%:z"));
+            // A crowded day.
+            let mut events = json!([
+                {"summary": "Theatre", "start": {"dateTime": next("10:00")}, "end": {"dateTime": next("12:30")}},
+                {"summary": "Call the plumber", "start": {"dateTime": next("10:30")}, "end": {"dateTime": next("10:45")}},
+                {"summary": "Parcel arrives", "start": {"dateTime": next("11:30")}, "end": {"dateTime": next("13:00")}},
+                {"summary": "Lunch with Alex", "start": {"dateTime": next("13:00")}, "end": {"dateTime": next("13:30")}},
+                {"summary": "Holiday", "start": {"date": next_month}, "end": {"date": next_month}},
                 {"summary": "Swimming lesson", "start": {"dateTime": at(1, "16:00:00")}, "end": {"dateTime": at(1, "16:45:00")}},
                 {"summary": "Bin day", "start": {"date": now.format("%Y-%m-%d").to_string()}, "end": {"date": now.format("%Y-%m-%d").to_string()}},
             ]);
+            // Only what was asked for. Dates in this form sort like text.
+            let asked = |end: &str| path.split(['?', '&']).find_map(|part| part.strip_prefix(end)).and_then(|date| date.get(..10)).unwrap_or_default().to_owned();
+            let (from, to) = (asked("start="), asked("end="));
+            events.as_array_mut().unwrap().retain(|event| {
+                let start = &event["start"];
+                let day = start["dateTime"].as_str().or(start["date"].as_str()).unwrap()[..10].to_owned();
+                from <= day && day < to
+            });
             ("200 OK", "application/json", events.to_string().into_bytes())
         } else if let Some(service) = path.strip_prefix("/api/services/") {
             let mut home = self.home.lock().unwrap();
@@ -240,7 +258,8 @@ impl Home {
 
     fn call(&mut self, service: &str, data: Value) {
         println!("mock: {service} {data}");
-        for entity in data["entity_id"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let one = std::slice::from_ref(&data["entity_id"]);
+        for entity in data["entity_id"].as_array().map_or(one, Vec::as_slice).iter().filter_map(Value::as_str) {
             self.change(entity, |state| {
                 let on = state["state"] == "on";
                 let attributes = state["attributes"].as_object_mut().unwrap();
@@ -258,6 +277,11 @@ impl Home {
                 if service == "media_player.media_next_track" {
                     attributes.insert("media_title".into(), "Second Song".into());
                     attributes.insert("media_position".into(), json!(0));
+                }
+                if service == "script.turn_on" {
+                    attributes.insert("last_triggered".into(), chrono::Utc::now().to_rfc3339().into());
+                    state["state"] = "off".into();
+                    return;
                 }
                 let next = match service.split_once('.').unwrap().1 {
                     "toggle" => if on { "off" } else { "on" },
@@ -291,6 +315,9 @@ fn states() -> BTreeMap<String, Value> {
         ("sensor.power", "412", json!({"friendly_name": "Power", "unit_of_measurement": "W"})),
         ("binary_sensor.server", "on", json!({"friendly_name": "Server", "device_class": "connectivity"})),
         ("script.good_morning", "off", json!({"friendly_name": "Good morning"})),
+        ("script.leaving", "off", json!({"friendly_name": "Leaving home"})),
+        ("input_boolean.away", "on", json!({"friendly_name": "Away"})),
+        ("input_boolean.routines", "on", json!({"friendly_name": "Routines"})),
         ("calendar.family", "off", json!({"friendly_name": "Family"})),
     ]
     .into_iter()
@@ -313,6 +340,13 @@ fn dashboard() -> Value {
             {"type": "tile", "entity": "sensor.phone_next_alarm"},
         ]},
         {"cards": [{"type": "custom:calendar-card-pro", "entities": [{"entity": "calendar.family"}]}, {"type": "weather-forecast", "entity": "weather.home"}, {"type": "tile", "entity": "sensor.power"}, {"type": "light", "entity": "light.bed"}]},
+        {"visibility": [{"condition": "state", "entity": "input_boolean.routines", "state": "on"}], "cards": [
+            {"type": "heading", "heading": "Routines"},
+            {"type": "tile", "entity": "script.good_morning", "icon": "mdi:weather-sunset-up"},
+            {"type": "button", "name": "Leaving", "icon": "mdi:exit-run", "visibility": [{"condition": "state", "entity": "input_boolean.away", "state": "off"}],
+                "tap_action": {"action": "perform-action", "perform_action": "script.leaving", "confirmation": true}},
+            {"type": "tile", "entity": "script.good_morning", "name": "Somebody else's", "visibility": [{"condition": "user", "users": ["other"]}]},
+        ]},
     ]}]})
 }
 

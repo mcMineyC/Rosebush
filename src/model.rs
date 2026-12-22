@@ -2,7 +2,9 @@
 //! Nothing here touches the window or the network.
 use crate::home_assistant::{CalendarEvent, Card};
 use crate::icons::{self, Icon};
+use crate::planner::{Page, Planner};
 use crate::settings::Settings;
+use crate::visibility::{Surroundings, items};
 use chrono::{DateTime, Days, FixedOffset, NaiveDate, NaiveTime, Timelike};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -51,7 +53,9 @@ pub struct Model {
     /// Title and path.
     pub dashboards: Vec<(String, String)>,
     pub events: HashMap<String, Vec<CalendarEvent>>,
-    pub routine_done: Option<NaiveDate>,
+    pub planner: Planner,
+    /// The id of the user whose token this is.
+    pub user: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -153,6 +157,22 @@ pub struct Badge {
     pub on: bool,
 }
 
+/// One card of the dashboard's "Routines" section.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Routine {
+    /// Empty if the card only names a service.
+    pub entity: String,
+    pub title: String,
+    pub status: String,
+    pub icon: Option<Icon>,
+    pub clickable: bool,
+    /// Ask before running it.
+    pub confirm: bool,
+    pub domain: String,
+    pub service: String,
+    pub data: Value,
+}
+
 /// The background behind the tiles of one section.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Group {
@@ -191,11 +211,11 @@ pub struct View {
     pub climate: Climate,
     pub media: Media,
     pub agenda: Agenda,
-    /// Entity and name.
-    pub routine: Option<(String, String)>,
-    pub routine_done: bool,
+    pub routines: Vec<Routine>,
     pub badges: Vec<Badge>,
     pub layout: Layout,
+    /// The full-screen calendar.
+    pub page: Page,
 }
 
 fn domain(entity: &str) -> &str {
@@ -242,7 +262,7 @@ impl Model {
     }
 
     fn on_dashboard(&self) -> impl Iterator<Item = &String> {
-        self.cards.iter().flat_map(|card| &card.entities).filter(|entity| self.states.contains_key(*entity))
+        self.cards.iter().filter(|card| !card.routine).flat_map(|card| &card.entities).filter(|entity| self.states.contains_key(*entity))
     }
 
     /// The chosen entity, else the first one of its kind on the dashboard, else the first one anywhere.
@@ -263,21 +283,15 @@ impl Model {
 
     pub fn view(&self, settings: &Settings, now: DateTime<FixedOffset>) -> View {
         let chosen = &settings.entities;
-        let routine = if chosen.routine.is_empty() {
-            let mut scripts = self.all("script").into_iter().chain(self.all("scene"));
-            scripts.find(|entity| name(entity, self.state(entity)).to_lowercase().contains("morning"))
-        } else {
-            self.pick(&chosen.routine, "")
-        };
         View {
             light: self.pick(&chosen.light, "light").map(|entity| self.light(entity)).unwrap_or(Light { name: "Lights".into(), ..Default::default() }),
             climate: self.climate(&chosen.climate),
             media: self.media(&chosen.media_player, now),
             agenda: self.agenda(settings, now),
-            routine: routine.map(|entity| (entity.clone(), name(entity, self.state(entity)))),
-            routine_done: self.routine_done == Some(now.date_naive()),
+            routines: self.routines(settings.use_24_hour_mode, now),
             badges: self.badges(settings.use_24_hour_mode, now),
             layout: self.layout(settings.use_24_hour_mode, now),
+            page: self.calendar_page(settings.use_24_hour_mode, now),
         }
     }
 
@@ -446,11 +460,69 @@ impl Model {
             .collect()
     }
 
+    /// The cards of the "Routines" section whose conditions hold now.
+    fn routines(&self, use_24_hour: bool, now: DateTime<FixedOffset>) -> Vec<Routine> {
+        let surroundings = Surroundings { states: &self.states, user: &self.user, now };
+        let mut routines = Vec::new();
+        for card in self.cards.iter().filter(|card| card.routine && card.config["disabled"] != true) {
+            let tap = &card.config["tap_action"];
+            let own = card.entities.first().map_or("", String::as_str);
+            if !surroundings.allow(&card.visibility, own) {
+                continue;
+            }
+            if let Some(mut routine) = tapped_service(tap) {
+                if routine.entity.is_empty() {
+                    routine.entity = own.to_owned();
+                }
+                routines.push(self.routine(routine, card, use_24_hour, now));
+            } else {
+                for entity in &card.entities {
+                    let Some(service) = action(entity).filter(|_| tap["action"] != "none") else { continue };
+                    let routine = Routine { entity: entity.clone(), domain: domain(entity).to_owned(), service: service.to_owned(), data: Value::Object(Default::default()), ..Default::default() };
+                    routines.push(self.routine(routine, card, use_24_hour, now));
+                }
+            }
+        }
+        routines
+    }
+
+    /// Fills in what the card shows.
+    fn routine(&self, routine: Routine, card: &Card, use_24_hour: bool, now: DateTime<FixedOffset>) -> Routine {
+        let entity = &routine.entity;
+        let state = self.state(entity);
+        let tile = self.tile(entity, &card.config, use_24_hour, now);
+        let confirmation = &card.config["tap_action"]["confirmation"];
+        // Buttons and scenes have no useful state before their first use.
+        let ready = entity.is_empty() || (!state.is_null() && text(state) != "unavailable");
+        let last_run = match domain(entity) {
+            "script" => attribute(state, "last_triggered").as_str(),
+            "scene" | "button" | "input_button" => state["state"].as_str(),
+            _ => None,
+        };
+        let last_run = last_run.and_then(|time| DateTime::parse_from_rfc3339(time).ok()).map(|time| time.with_timezone(now.offset())).filter(|time| time.date_naive() == now.date_naive());
+        let status = match last_run {
+            _ if !ready => "Unavailable".to_owned(),
+            _ if domain(entity) == "script" && text(state) == "on" => "Running".to_owned(),
+            Some(time) => format!("Ran {}", format_time(time.time(), use_24_hour)),
+            None if entity.is_empty() || tile.status.is_empty() || matches!(domain(entity), "script" | "scene" | "button" | "input_button") => "Tap to run".to_owned(),
+            None => tile.status.clone(),
+        };
+        let own_title = card.title.as_ref().filter(|_| card.entities.len() < 2);
+        Routine {
+            title: own_title.cloned().unwrap_or(if entity.is_empty() { format!("{}.{}", routine.domain, routine.service) } else { tile.title }),
+            status,
+            icon: tile.icon,
+            clickable: ready,
+            confirm: !confirmation.is_null() && confirmation != false,
+            ..routine
+        }
+    }
+
     /// The dashboard's sections, each as blocks of tiles that may have a heading.
     fn sections(&self, use_24_hour: bool, now: DateTime<FixedOffset>) -> Vec<Vec<Block>> {
         let mut sections: Vec<Vec<Block>> = Vec::new();
         let mut current = None;
-        for card in &self.cards {
+        for card in self.cards.iter().filter(|card| !card.routine) {
             if current != Some(card.section) {
                 current = Some(card.section);
                 sections.push(vec![Block { title: card.section_title.clone(), tiles: Vec::new() }]);
@@ -496,46 +568,60 @@ impl Model {
         layout
     }
 
+    /// The events of one day in their order on the screen. Colours count through `calendars`.
+    pub fn events_on<'a>(
+        &self,
+        day: NaiveDate,
+        source: &'a HashMap<String, Vec<CalendarEvent>>,
+        calendars: &[String],
+        without_duplicates: bool,
+        use_24_hour: bool,
+        now: DateTime<FixedOffset>,
+    ) -> Vec<(&'a CalendarEvent, DayEvent)> {
+        let mut events: Vec<(usize, &CalendarEvent)> = Vec::new();
+        for (index, entity) in calendars.iter().enumerate() {
+            for event in source.get(entity).into_iter().flatten().filter(|event| event.covers(day)) {
+                if !(without_duplicates && events.iter().any(|(_, other)| *other == event)) {
+                    events.push((index, event));
+                }
+            }
+        }
+        // All-day events come first, as do those from earlier days.
+        events.sort_by_key(|(_, event)| event.start.filter(|_| event.day == day));
+        let describe = |(index, event): (usize, &'a CalendarEvent)| {
+            let time = |time: DateTime<FixedOffset>| format_time(time.time(), use_24_hour);
+            let when = match (event.start, event.end) {
+                (Some(start), Some(end)) if event.day == event.last_day && end > start => format!("{} – {}", time(start), time(end)),
+                (Some(start), _) if event.day == event.last_day => time(start),
+                (Some(start), _) if event.day == day => format!("From {}", time(start)),
+                (Some(_), Some(end)) if event.last_day == day => format!("Until {}", time(end)),
+                _ => "All day".to_owned(),
+            };
+            let entity = &calendars[index];
+            let shown = DayEvent {
+                title: event.summary.clone(),
+                detail: if calendars.len() > 1 { format!("{when} · {}", name(entity, self.state(entity))) } else { when },
+                calendar: index as i32,
+                over: event.start.is_some() && event.end.is_some_and(|end| end <= now),
+            };
+            (event, shown)
+        };
+        events.into_iter().map(describe).collect()
+    }
+
     fn calendar_days(&self, card: &Card, use_24_hour: bool, now: DateTime<FixedOffset>) -> Vec<Day> {
         let today = now.date_naive();
         let without_duplicates = card.config["filter_duplicates"] == true;
-        let several = card.entities.len() > 1;
         (0..7)
             .map(|offset| {
                 let day = today + Days::new(offset);
-                let mut events: Vec<(usize, &CalendarEvent)> = Vec::new();
-                for (index, entity) in card.entities.iter().enumerate() {
-                    for event in self.events.get(entity).into_iter().flatten().filter(|event| event.covers(day)) {
-                        if !(without_duplicates && events.iter().any(|(_, other)| *other == event)) {
-                            events.push((index, event));
-                        }
-                    }
-                }
-                // All-day events come first, as do those from earlier days.
-                events.sort_by_key(|(_, event)| event.start.filter(|_| event.day == day));
-                let events = events.into_iter().map(|(index, event)| {
-                    let time = |time: DateTime<FixedOffset>| format_time(time.time(), use_24_hour);
-                    let when = match (event.start, event.end) {
-                        (Some(start), Some(end)) if event.day == event.last_day && end > start => format!("{} – {}", time(start), time(end)),
-                        (Some(start), _) if event.day == event.last_day => time(start),
-                        (Some(start), _) if event.day == day => format!("From {}", time(start)),
-                        (Some(_), Some(end)) if event.last_day == day => format!("Until {}", time(end)),
-                        _ => "All day".to_owned(),
-                    };
-                    let entity = &card.entities[index];
-                    DayEvent {
-                        title: event.summary.clone(),
-                        detail: if several { format!("{when} · {}", name(entity, self.state(entity))) } else { when },
-                        calendar: index as i32,
-                        over: event.start.is_some() && event.end.is_some_and(|end| end <= now),
-                    }
-                });
+                let events = self.events_on(day, &self.events, &card.entities, without_duplicates, use_24_hour, now);
                 Day {
                     title: relative_day(day, today),
                     weekday: day.format("%a").to_string(),
                     number: day.format("%-d").to_string(),
                     month: day.format("%B").to_string(),
-                    events: events.collect(),
+                    events: events.into_iter().map(|(_, event)| event).collect(),
                 }
             })
             .collect()
@@ -672,6 +758,30 @@ fn rule_icon<'a>(rule: &'a Value, state: &str) -> Option<&'a str> {
     rule["state"][state].as_str().or_else(by_range).or_else(|| rule["default"].as_str())
 }
 
+/// The service that a card's `tap_action` calls, if it calls one.
+fn tapped_service(tap: &Value) -> Option<Routine> {
+    if !matches!(tap["action"].as_str()?, "perform-action" | "call-service") {
+        return None;
+    }
+    let (domain, service) = tap["perform_action"].as_str().or(tap["service"].as_str())?.split_once('.')?;
+    let mut data = tap["data"].as_object().or(tap["service_data"].as_object()).cloned().unwrap_or_default();
+    data.extend(tap["target"].as_object().cloned().unwrap_or_default());
+    let entities: Vec<_> = items(&data.get("entity_id").cloned().unwrap_or_default()).filter_map(Value::as_str).map(str::to_owned).collect();
+    let (domain, service) = (domain.to_owned(), service.to_owned());
+    // `script.good_morning` waits until the script is over; this way it only starts it.
+    if domain == "script" && !matches!(service.as_str(), "turn_on" | "turn_off" | "toggle" | "reload") {
+        let entity = format!("script.{service}");
+        let mut start = serde_json::Map::from_iter([("entity_id".to_owned(), entity.as_str().into())]);
+        if !data.is_empty() {
+            start.insert("variables".into(), Value::Object(data));
+        }
+        return Some(Routine { entity, domain, service: "turn_on".into(), data: Value::Object(start), ..Default::default() });
+    }
+    // With one entity, its name, icon and state are the routine's.
+    let entity = if let [entity] = entities.as_slice() { entity.clone() } else { String::new() };
+    Some(Routine { entity, domain, service, data: Value::Object(data), ..Default::default() })
+}
+
 /// The service that tapping an entity's tile calls.
 pub fn action(entity: &str) -> Option<&'static str> {
     match domain(entity) {
@@ -720,7 +830,7 @@ fn describe_state(state: &Value, config: &Value, use_24_hour: bool, now: DateTim
     }
 }
 
-fn relative_day(day: NaiveDate, today: NaiveDate) -> String {
+pub fn relative_day(day: NaiveDate, today: NaiveDate) -> String {
     match (day - today).num_days() {
         0 => "Today".into(),
         1 => "Tomorrow".into(),
@@ -785,7 +895,7 @@ mod tests {
         let view = Model::default().view(&Settings::default(), now());
         assert!(!view.light.available && !view.climate.available && !view.media.available);
         assert_eq!(view.agenda.next_title, "Calendar unavailable");
-        assert_eq!((view.routine, view.layout), (None, Layout::default()));
+        assert_eq!((view.routines, view.layout), (Vec::new(), Layout::default()));
     }
 
     #[test]
@@ -863,6 +973,44 @@ mod tests {
         assert_eq!(layout.headings, [Heading { text: "Climate".into(), x: 8., y: 1068., width: 856. }]);
         assert_eq!((layout.tiles[1].title.as_str(), layout.tiles[1].on, layout.tiles[2].status.as_str()), ("Fan", true, "21.5 °C"));
         assert_eq!(layout.height, 1308.);
+    }
+
+    #[test]
+    fn routines_follow_their_conditions_and_stay_out_of_home_control() {
+        let mut model = model(&[
+            ("light.a", "on", json!({})),
+            ("script.good_morning", "off", json!({"friendly_name": "Good morning", "last_triggered": "2026-12-21T15:02:00+00:00"})),
+            ("script.good_night", "off", json!({"friendly_name": "Good night", "last_triggered": "2026-12-20T07:00:00+00:00"})),
+            ("scene.movie", "unknown", json!({"friendly_name": "Movie"})),
+            ("input_boolean.away", "off", json!({})),
+        ]);
+        let time = |after: &str, before: &str| json!([{"condition": "time", "after": after, "before": before}]);
+        model.cards = parse_dashboard(&json!({"views": [{"sections": [
+            {"cards": [{"type": "heading", "heading": "Routines"},
+                {"type": "tile", "entity": "script.good_morning", "visibility": time("05:00", "12:00")},
+                {"type": "tile", "entity": "script.good_night", "name": "Bedtime", "visibility": time("20:00", "03:00")},
+                {"type": "button", "name": "Leaving", "tap_action": {"action": "perform-action", "perform_action": "script.leaving", "data": {"fast": true}, "confirmation": true},
+                    "visibility": [{"condition": "state", "entity": "input_boolean.away", "state": "off"}]},
+                {"type": "tile", "entity": "scene.movie", "visibility": time("18:00", "23:00")},
+                {"type": "markdown", "content": "not a routine"}]},
+            {"cards": [{"type": "tile", "entity": "light.a"}]},
+        ]}]}));
+        let shown = |model: &Model, at: &str| {
+            let view = model.view(&Settings::default(), DateTime::parse_from_rfc3339(&format!("2026-12-21T{at}:00-08:00")).unwrap());
+            assert_eq!(view.layout.tiles.iter().map(|tile| tile.entity.as_str()).collect::<Vec<_>>(), ["light.a"]);
+            assert!(view.layout.headings.is_empty());
+            view.routines.into_iter().map(|routine| (routine.title, routine.status)).collect::<Vec<_>>()
+        };
+        let routine = |title: &str, status: &str| (title.to_owned(), status.to_owned());
+        assert_eq!(shown(&model, "09:00"), [routine("Good morning", "Ran 7:02 AM"), routine("Leaving", "Unavailable")]);
+        assert_eq!(shown(&model, "21:00"), [routine("Bedtime", "Tap to run"), routine("Leaving", "Unavailable"), routine("Movie", "Tap to run")]);
+        model.states.insert("input_boolean.away".into(), json!({"state": "on", "attributes": {}}));
+        assert_eq!(shown(&model, "14:00"), []);
+        model.states.insert("input_boolean.away".into(), json!({"state": "off", "attributes": {}}));
+        model.states.insert("script.leaving".into(), json!({"state": "on", "attributes": {}}));
+        let leaving = model.view(&Settings::default(), now()).routines.remove(1);
+        assert_eq!((leaving.status.as_str(), leaving.confirm, leaving.clickable), ("Running", true, true));
+        assert_eq!((leaving.domain.as_str(), leaving.service.as_str(), leaving.data), ("script", "turn_on", json!({"entity_id": "script.leaving", "variables": {"fast": true}})));
     }
 
     #[test]

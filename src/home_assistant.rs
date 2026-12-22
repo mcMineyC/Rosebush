@@ -1,5 +1,6 @@
 //! Talks to Home Assistant: REST for actions, one websocket for live state.
 use crate::clock;
+use crate::visibility;
 use chrono::{DateTime, Days, FixedOffset, NaiveDate, TimeDelta};
 use rosebush_protocol::describe;
 use serde_json::{Value, json};
@@ -23,6 +24,10 @@ pub struct Card {
     pub section_title: Option<String>,
     pub entities: Vec<String>,
     pub config: Value,
+    /// From the section labelled "Routines", which shows on the For you page instead of Home control.
+    pub routine: bool,
+    /// Its own conditions and those of everything around it. All must hold.
+    pub visibility: Vec<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,11 +187,10 @@ impl Client {
             .map_err(|error| format!("Could not fetch album art: {}", describe(error)))
     }
 
-    /// Events from the start of today for a week. Calendars that fail are logged and skipped.
-    pub fn calendar_events(&self, calendars: &[String]) -> HashMap<String, Vec<CalendarEvent>> {
-        let today = clock::now().date_naive().and_hms_opt(0, 0, 0).unwrap();
-        let start = today.and_local_timezone(*clock::now().offset()).unwrap();
-        let end = (start + Days::new(7)).to_rfc3339();
+    /// Events from the start of `first` for so many days. Calendars that fail are logged and skipped.
+    pub fn calendar_events(&self, calendars: &[String], first: NaiveDate, days: u64) -> HashMap<String, Vec<CalendarEvent>> {
+        let start = first.and_hms_opt(0, 0, 0).unwrap().and_local_timezone(*clock::now().offset()).unwrap();
+        let end = (start + Days::new(days)).to_rfc3339();
         let start = start.to_rfc3339();
         thread::scope(|scope| {
             let requests: Vec<_> = calendars
@@ -357,6 +361,9 @@ pub fn parse_badges(config: &Value) -> Vec<Value> {
     badges.map(|badge| if badge.is_string() { json!({"entity": badge, "show_name": true}) } else { badge.clone() }).filter(|badge| badge["entity"].is_string()).collect()
 }
 
+/// The title or heading that marks the section with the routines.
+const ROUTINES: &str = "Routines";
+
 pub fn parse_dashboard(config: &Value) -> Vec<Card> {
     let mut cards = Vec::new();
     let mut section = 0;
@@ -365,27 +372,40 @@ pub fn parse_dashboard(config: &Value) -> Vec<Card> {
         if let Some(sections) = view["sections"].as_array() {
             for (index, config) in sections.iter().enumerate() {
                 let title = config["title"].as_str().or(if index == 0 { view_title } else { None });
-                collect_cards(config, section, title, &mut cards);
+                let first = cards.len();
+                collect_cards(config, section, title, &[], &mut cards);
+                let label = |text: &Value| text.as_str().is_some_and(|text| text.trim().eq_ignore_ascii_case(ROUTINES));
+                if label(&config["title"]) || cards[first..].iter().any(|card| card.card_type == "heading" && label(&card.config["heading"])) {
+                    cards[first..].iter_mut().for_each(|card| card.routine = true);
+                }
                 section += 1;
             }
         }
         if view["cards"].is_array() {
             let mut view = view.clone();
             view["sections"] = Value::Null;
-            collect_cards(&view, section, view_title, &mut cards);
+            collect_cards(&view, section, view_title, &[], &mut cards);
             section += 1;
         }
     }
     cards
 }
 
-fn collect_cards(config: &Value, section: usize, title: Option<&str>, cards: &mut Vec<Card>) {
+fn collect_cards(config: &Value, section: usize, title: Option<&str>, around: &[Value], cards: &mut Vec<Card>) {
+    let mut visibility = around.to_vec();
+    visibility.extend(visibility::items(&config["visibility"]).cloned());
+    if config["type"] == "conditional" {
+        visibility.extend(visibility::items(&config["conditions"]).cloned());
+    }
     let children = config["cards"].as_array().into_iter().flatten().chain(config.get("card"));
     for child in children {
         if !is_layout_card(child) {
-            cards.push(card_from_config(child, section, title));
+            let mut card = card_from_config(child, section, title);
+            card.visibility = visibility.clone();
+            card.visibility.extend(visibility::items(&child["visibility"]).cloned());
+            cards.push(card);
         }
-        collect_cards(child, section, title, cards);
+        collect_cards(child, section, title, &visibility, cards);
     }
 }
 
@@ -405,6 +425,8 @@ fn card_from_config(config: &Value, section: usize, section_title: Option<&str>)
         section_title: section_title.map(str::to_owned),
         entities,
         config: config.clone(),
+        routine: false,
+        visibility: Vec::new(),
     }
 }
 
@@ -435,6 +457,27 @@ mod tests {
         ]}]}));
         let found: Vec<_> = cards.iter().map(|card| (card.section, card.entities[0].as_str())).collect();
         assert_eq!(found, [(0, "light.bedroom"), (0, "sensor.temperature"), (1, "switch.fan")]);
+    }
+
+    #[test]
+    fn the_routines_section_is_marked_and_conditions_add_up() {
+        let state = |entity: &str| json!({"condition": "state", "entity": entity, "state": "on"});
+        let script = |name: &str| json!({"type": "tile", "entity": format!("script.{name}"), "visibility": [state(name)]});
+        let cards = parse_dashboard(&json!({"views": [{"sections": [
+            {"cards": [{"type": "heading", "heading": "Lights"}, {"type": "tile", "entity": "light.a"}]},
+            {"visibility": [state("section")], "cards": [
+                {"type": "heading", "heading": " routines "},
+                script("morning"),
+                {"type": "conditional", "conditions": [{"entity": "old", "state": "on"}], "card": script("night")},
+            ]},
+            {"title": "Routines", "cards": [script("titled")]},
+        ]}]}));
+        let routines: Vec<_> = cards.iter().filter(|card| card.routine && card.card_type != "heading").map(|card| {
+            let conditions: Vec<_> = card.visibility.iter().map(|condition| condition["entity"].as_str().unwrap()).collect();
+            (card.entities[0].as_str(), conditions)
+        }).collect();
+        assert_eq!(routines, [("script.morning", vec!["section", "morning"]), ("script.night", vec!["section", "old", "night"]), ("script.titled", vec!["titled"])]);
+        assert!(cards.iter().take(2).all(|card| !card.routine));
     }
 
     #[test]

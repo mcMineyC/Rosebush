@@ -2,14 +2,16 @@
 use crate::daemon::{Daemon, Message};
 use crate::home_assistant::Client;
 use crate::icons::Icon;
-use crate::model::{self, Connection, Model, SWATCHES_KELVIN, SWATCHES_RGB, View};
+use crate::model::{self, Connection, DayEvent, Model, SWATCHES_KELVIN, SWATCHES_RGB, View};
 use crate::notifications::{Notification, NotificationStore};
+use crate::planner::{self, Period};
 use crate::settings::Settings;
 use crate::sync::{self, Shared};
 use crate::{
-    Agenda, Alerts, Backend, CalendarDay, CalendarEvent, Clock, DashBadge, DashGroup, DashHeading, DashTile, DashboardOption, Home, MainWindow, MaterialPalette, MaterialSchemes, NotificationRow, Player, Setup, Voice, clock,
-    logging, theme,
+    Agenda, Alerts, Backend, CalendarDay, CalendarEvent, Clock, DashBadge, DashGroup, DashHeading, DashTile, DashboardOption, Home, MainWindow, MaterialPalette, MaterialSchemes, NotificationRow, Planner, PlannerBlock, PlannerDay, Player, Routine, Setup, Voice,
+    clock, logging, theme,
 };
+use chrono::NaiveDate;
 use rosebush_protocol::{Event, Request, ServiceSettings, VERSION, VoiceChoices, VoicePhase, VoiceState};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Global, Model as _, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
@@ -26,8 +28,7 @@ const SAVE_DELAY: Duration = Duration::from_secs(1);
 
 struct Action {
     settings: Settings,
-    entities: Vec<String>,
-    domain: &'static str,
+    domain: String,
     service: String,
     data: Value,
     /// What the entities looked like before the screen ran ahead, in case this fails.
@@ -148,13 +149,26 @@ impl App {
         });
         on!(Home.on_request_colour(entity, colour) => |app, _, (entity, colour): (SharedString, i32)| app.set_colour(entity.into(), colour as usize));
         on!(Home.on_request_temperature(entity, target) => |app, _, (entity, target): (SharedString, i32)| app.set_temperature(entity.into(), target));
-        on!(Home.on_request_routine() => |app, _, ()| app.run_routine());
+        on!(Home.on_request_routine(index) => |app, _, index: i32| app.run_routine(index));
         on!(Home.on_request_tile(entity) => |app, _, entity: SharedString| app.tap_tile(entity.into()));
         on!(Home.on_brightness_changed(level) => |app, _, level: f32| {
             app.settings.borrow_mut().device_brightness = level;
             // A drag reports many levels; write the last one only.
             app.save_timer.start(TimerMode::SingleShot, SAVE_DELAY, app.timer(|app| app.save()));
         });
+
+        on!(Planner.on_opened() => |app, _, ()| app.change_calendar(|planner, _| planner.open()));
+        on!(Planner.on_closed() => |app, _, ()| app.change_calendar(|planner, _| planner.close()));
+        on!(Planner.on_period_chosen(period) => |app, _, period: i32| app.change_calendar(|planner, _| {
+            planner.set_period(match period {
+                0 => Period::Month,
+                1 => Period::Week,
+                _ => Period::Day,
+            });
+        }));
+        on!(Planner.on_stepped(by) => |app, _, by: i32| app.change_calendar(|planner, today| planner.step(by, today)));
+        on!(Planner.on_today_chosen() => |app, _, ()| app.change_calendar(|planner, _| planner.go_to_today()));
+        on!(Planner.on_day_chosen(index) => |app, _, index: i32| app.change_calendar(|planner, today| planner.choose(index as usize, today)));
 
         on!(Player.on_request_play_pause() => |app, ui, ()| {
             let playing = ui.global::<Player>().get_playing();
@@ -448,9 +462,17 @@ impl App {
     // Actions
 
     /// Shows the expected result at once and asks Home Assistant to make it so.
-    fn act(self: &Rc<Self>, entities: Vec<String>, domain: &'static str, service: &str, data: Value, expect: impl Fn(&mut Value)) {
+    fn act(self: &Rc<Self>, entities: Vec<String>, domain: &str, service: &str, mut data: Value, expect: impl Fn(&mut Value)) {
+        data["entity_id"] = json!(entities);
+        // What has nothing to act on yet is not connected either.
+        let known = !entities.is_empty() && entities.iter().all(|entity| !entity.is_empty());
+        self.call(entities, known, domain, service, data, expect);
+    }
+
+    /// Like `act`, with data that already says what it is about. `entities` are those that change on the screen.
+    fn call(self: &Rc<Self>, entities: Vec<String>, known: bool, domain: &str, service: &str, data: Value, expect: impl Fn(&mut Value)) {
         let connected = self.shared.model().connection == Connection::Connected;
-        if entities.is_empty() || !connected {
+        if !known || !connected {
             self.redraw();
             return self.banner("Home Assistant is not connected", "Nothing was changed.");
         }
@@ -466,7 +488,7 @@ impl App {
         }
         self.refresh();
         log::info!("{domain}.{service} for {}", entities.join(", "));
-        let _ = self.actions.send(Action { settings: self.settings.borrow().clone(), entities, domain, service: service.to_owned(), data, before });
+        let _ = self.actions.send(Action { settings: self.settings.borrow().clone(), domain: domain.to_owned(), service: service.to_owned(), data, before });
     }
 
     fn media(self: &Rc<Self>, service: &str, data: Value, expect: impl Fn(&mut Value)) {
@@ -512,12 +534,24 @@ impl App {
         self.new_temperature.borrow().as_ref().filter(|(waiting, _)| waiting == entity).map_or(target, |(_, new)| *new)
     }
 
-    fn run_routine(self: &Rc<Self>) {
-        let Some((entity, _)) = self.view.borrow().routine.clone() else { return };
-        if self.shared.model().connection == Connection::Connected {
-            self.shared.model().routine_done = Some(clock::now().date_naive());
+    fn run_routine(self: &Rc<Self>, index: i32) {
+        let Some(routine) = self.view.borrow().routines.get(index as usize).cloned() else { return };
+        let started = clock::now().to_rfc3339();
+        let entities = Some(routine.entity).filter(|entity| !entity.is_empty()).into_iter().collect();
+        let (domain, service) = (routine.domain.as_str(), routine.service.as_str());
+        let mut data = routine.data;
+        if data.as_object().is_some_and(serde_json::Map::is_empty) {
+            data["entity_id"] = json!(entities);
         }
-        self.tap_tile(entity);
+        self.call(entities, true, domain, service, data, |state| match (domain, service) {
+            ("script", "turn_on") => state["state"] = "on".into(),
+            ("scene", "turn_on") | ("button" | "input_button", "press") => state["state"] = started.as_str().into(),
+            (_, "toggle") => {
+                let on = state["state"] == "on";
+                set_on(state, !on);
+            }
+            _ => {}
+        });
     }
 
     fn tap_tile(self: &Rc<Self>, entity: String) {
@@ -540,6 +574,12 @@ impl App {
                 set_on(state, !on);
             }
         });
+    }
+
+    fn change_calendar(self: &Rc<Self>, change: impl FnOnce(&mut planner::Planner, NaiveDate)) {
+        change(&mut self.shared.model().planner, clock::now().date_naive());
+        sync::fetch_shown_month(&self.shared, self.settings.borrow().clone());
+        self.refresh();
     }
 
     // Showing the model
@@ -626,9 +666,14 @@ impl App {
         home.set_target_minimum(view.climate.minimum);
         home.set_target_maximum(view.climate.maximum);
         home.set_climate_status(view.climate.status.as_str().into());
-        home.set_routine_available(view.routine.is_some());
-        home.set_routine_name(view.routine.as_ref().map_or("Morning routine", |(_, name)| name).into());
-        home.set_routine_done(view.routine_done);
+        let routines: Vec<_> = view.routines.iter().map(|routine| {
+            let (glyph, glyph_font) = glyph(routine.icon);
+            Routine { title: routine.title.as_str().into(), status: routine.status.as_str().into(), glyph, glyph_font, clickable: routine.clickable, confirm: routine.confirm }
+        }).collect();
+        // Replacing the list would forget that one of them is waiting for a second tap.
+        if !home.get_routines().iter().eq(routines.iter().cloned()) {
+            home.set_routines(ModelRc::new(VecModel::from(routines)));
+        }
         let layout = &view.layout;
         home.set_tiles_height(layout.height);
         home.set_groups(rows(&layout.groups, |group| DashGroup { x: group.x, y: group.y, width: group.width, height: group.height }));
@@ -638,6 +683,9 @@ impl App {
             DashBadge { glyph, glyph_font, text: badge.text.as_str().into(), on: badge.on }
         }));
         self.show_tiles(view);
+        if self.view.borrow().page != view.page {
+            Self::show_calendar(ui, &view.page);
+        }
 
         let agenda = ui.global::<Agenda>();
         agenda.set_weather(view.agenda.weather.as_str().into());
@@ -665,6 +713,41 @@ impl App {
         self.show_art(ui, &media.picture);
     }
 
+    fn show_calendar(ui: &MainWindow, page: &planner::Page) {
+        let planner = ui.global::<Planner>();
+        planner.set_period(match page.period {
+            Period::Month => 0,
+            Period::Week => 1,
+            Period::Day => 2,
+        });
+        planner.set_title(page.title.as_str().into());
+        planner.set_note(page.note.as_str().into());
+        planner.set_shows_today(page.shows_today);
+        planner.set_days(rows(&page.days, |day| PlannerDay {
+            title: day.title.as_str().into(),
+            weekday: day.weekday.as_str().into(),
+            number: day.number.as_str().into(),
+            month: day.month.as_str().into(),
+            today: day.today,
+            outside: day.outside,
+            count: day.count,
+            events: rows(&day.events, calendar_event),
+            more: day.more,
+        }));
+        planner.set_blocks(rows(&page.blocks, |block| PlannerBlock {
+            event: calendar_event(&block.event),
+            column: block.column,
+            start: block.start,
+            length: block.length,
+            lane: block.lane,
+            lanes: block.lanes,
+        }));
+        planner.set_all_day_rows(page.all_day_rows);
+        planner.set_hours(rows(&page.hours, |hour| hour.as_str().into()));
+        planner.set_now_column(page.now_column);
+        planner.set_now(page.now);
+    }
+
     /// Updates tiles in place. Replacing the whole list would interrupt a drag on one of them.
     fn show_tiles(&self, view: &View) {
         let shown = self.view.borrow();
@@ -677,7 +760,7 @@ impl App {
                     weekday: day.weekday.as_str().into(),
                     number: day.number.as_str().into(),
                     month: day.month.as_str().into(),
-                    events: rows(&day.events, |event| CalendarEvent { title: event.title.as_str().into(), detail: event.detail.as_str().into(), calendar: event.calendar, over: event.over }),
+                    events: rows(&day.events, calendar_event),
                 })
             });
             let (glyph, glyph_font) = glyph(tile.icon);
@@ -755,6 +838,10 @@ fn rows<T, R: Clone + 'static>(items: &[T], row: impl Fn(&T) -> R) -> ModelRc<R>
     ModelRc::new(VecModel::from_iter(items.iter().map(row)))
 }
 
+fn calendar_event(event: &DayEvent) -> CalendarEvent {
+    CalendarEvent { title: event.title.as_str().into(), detail: event.detail.as_str().into(), calendar: event.calendar, over: event.over }
+}
+
 /// The icon's character and font, or two empty texts.
 fn glyph(icon: Option<Icon>) -> (SharedString, SharedString) {
     icon.map(|icon| (icon.glyph.into(), icon.font.into())).unwrap_or_default()
@@ -768,17 +855,13 @@ fn set_on(state: &mut Value, on: bool) {
 fn start_actions(shared: Arc<Shared>) -> mpsc::Sender<Action> {
     let (sender, receiver) = mpsc::channel::<Action>();
     thread::spawn(move || {
-        for mut action in receiver {
-            action.data["entity_id"] = json!(action.entities);
+        for action in receiver {
             let result = Client::new(&action.settings.home_assistant_url, &action.settings.home_assistant_token)
-                .and_then(|client| client.call_service(action.domain, &action.service, &action.data));
+                .and_then(|client| client.call_service(&action.domain, &action.service, &action.data));
             if let Err(error) = result {
                 log::error!("{error}");
                 let mut model = shared.model();
                 model.states.extend(action.before);
-                if matches!(action.domain, "script" | "scene") {
-                    model.routine_done = None;
-                }
                 drop(model);
                 shared.refresh();
                 shared.notify("That did not work".into(), error, "rosebud");

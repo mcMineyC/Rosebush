@@ -34,7 +34,6 @@ pub struct Entities {
     pub media_player: String,
     pub weather: String,
     pub alarm: String,
-    pub routine: String,
 }
 
 impl Default for Settings {
