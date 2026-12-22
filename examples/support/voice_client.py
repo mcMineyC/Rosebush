@@ -86,7 +86,7 @@ async def main():
         return 0
 
     async def stop(aborted):
-        say("stop", bytes=len(sound))
+        say("stop", bytes=len(sound), aborted=aborted)
 
     async def audio(data, *_):
         sound.extend(data)

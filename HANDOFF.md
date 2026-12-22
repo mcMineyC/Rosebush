@@ -38,5 +38,8 @@ name. Commit `f126bf0` holds two features because this was missed once.
 - `material-1.1.0/ui/components/slider.slint` has one local change, marked in the file. Without it, a quick
   swipe on a slider inside a scrolling page counts as a tap. Keep it when updating the library.
 - Run `sendspin_check` alone. It records what it plays, and missed a sound once while `e2e_check` ran.
+- `cargo build --workspace --examples --tests` does not build `target/debug/rosebush` and `rosebud` themselves.
+- `daemon/src/remote.rs` speaks just enough of the MPD protocol for Home Assistant's integration, which connects
+  anew every ten seconds and right after each command. So a command waits until it has had its effect.
 - The other checks can run at the same time once built with `cargo build --workspace --examples --tests`, by
   starting `target/debug/examples/<name>` directly.

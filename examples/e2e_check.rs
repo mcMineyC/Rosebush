@@ -42,6 +42,7 @@ fn main() {
     // SAFETY: no other thread runs yet.
     unsafe { std::env::set_var("XDG_DATA_HOME", &data) };
     let mut settings = rosebush::settings::Settings::default();
+    settings.remote.enabled = false;
     settings.voice.enabled = false;
     settings.sendspin.enabled = false;
     // Its sound would play in the room.

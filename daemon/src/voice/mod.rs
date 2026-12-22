@@ -7,6 +7,7 @@ mod proto;
 mod wake;
 
 use crate::Service;
+use crate::remote::OwnMusic;
 use api::{Connection, kind};
 use audio::{Block, Microphone};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
@@ -123,6 +124,11 @@ pub enum Event {
     MusicDownloaded(u64, Result<Vec<u8>, String>),
     /// The talk button: starts listening, or stops whatever is going on.
     Tapped,
+    /// Answer what was said so far.
+    EndOfSpeech,
+    /// From the remote control for the music.
+    Music(PlaybackCommand),
+    PlayAddress(String),
     Settings(VoiceSettings),
     /// The address that this display uses for Home Assistant.
     HomeAssistant(String),
@@ -203,6 +209,18 @@ impl Satellite {
 
     pub fn tap(&self) {
         let _ = self.events.send(Event::Tapped);
+    }
+
+    pub fn end_speech(&self) {
+        let _ = self.events.send(Event::EndOfSpeech);
+    }
+
+    pub fn control_music(&self, command: PlaybackCommand) {
+        let _ = self.events.send(Event::Music(command));
+    }
+
+    pub fn play_address(&self, address: String) {
+        let _ = self.events.send(Event::PlayAddress(address));
     }
 
     pub fn change_home_assistant(&self, address: String) {
@@ -287,6 +305,8 @@ struct Engine {
     continue_conversation: bool,
     media_state: MediaState,
     media_playing: bool,
+    /// The name of what Home Assistant plays here.
+    media_title: String,
     sendspin: PlaybackState,
     /// Silences the music only.
     muted: bool,
@@ -329,6 +349,7 @@ impl Engine {
             continue_conversation: false,
             media_state: MediaState::Idle,
             media_playing: false,
+            media_title: String::new(),
             sendspin: PlaybackState::default(),
             muted: false,
             chiming: false,
@@ -351,6 +372,7 @@ impl Engine {
         }
         self.phase = Phase::Idle;
         self.service.duck(false);
+        self.service.show_own_music(None);
         self.subscribers.clear();
         self.note.clear();
         self.show();
@@ -412,6 +434,12 @@ impl Engine {
             }
             Event::Downloaded(..) | Event::MusicDownloaded(..) => {}
             Event::Tapped => self.tapped(),
+            Event::EndOfSpeech => self.end_speech(),
+            Event::Music(command) => {
+                self.control_music(command);
+                self.update_media();
+            }
+            Event::PlayAddress(address) => self.play_address(address),
             Event::Settings(settings) => self.change_settings(settings),
             Event::HomeAssistant(address) => self.home_assistant = address,
             Event::Playback(playback) => self.show_playback(playback),
@@ -555,6 +583,21 @@ impl Engine {
         connection.send(kind::VOICE_REQUEST, Writer::new().bool(1, true).message(4, sound).string(5, self.phrase));
         self.set_phase(Phase::Listening);
         self.update_microphone();
+    }
+
+    /// Ends the recording as if silence had followed, so that the answer comes now.
+    fn end_speech(&mut self) {
+        if self.phase != Phase::Listening {
+            return;
+        }
+        let sound = std::mem::take(&mut self.outgoing);
+        if let Some(connection) = self.subscriber() {
+            if !sound.is_empty() {
+                connection.send(kind::VOICE_AUDIO, Writer::new().bytes(1, &sound));
+            }
+            connection.send(kind::VOICE_AUDIO, Writer::new().bool(2, true));
+        }
+        self.set_phase(Phase::Thinking);
     }
 
     fn abort_run(&mut self) {
@@ -899,9 +942,7 @@ impl Engine {
                 self.speak(&[address], String::new());
                 self.announcing = true;
             } else {
-                self.music_playback += 1;
-                let (events, playback, home_assistant) = (self.events.clone(), self.music_playback, self.home_assistant.clone());
-                thread::spawn(move || events.send(Event::MusicDownloaded(playback, download(&address, &home_assistant))));
+                self.play_address(address);
             }
         }
         if message.bool(4) {
@@ -911,21 +952,11 @@ impl Engine {
             self.save_settings();
         }
         if message.bool(2) {
-            // What Home Assistant itself plays here comes first, then Sendspin.
-            let command = [PlaybackCommand::Play, PlaybackCommand::Pause, PlaybackCommand::Stop].get(message.uint(3) as usize);
-            if let (false, true, Some(command)) = (self.media_playing, self.sendspin.has_track(), command) {
-                self.service.control_playback(*command);
-            }
-            match (message.uint(3), &self.speaker) {
-                (0, Some(speaker)) => speaker.music().play(),
-                (1, Some(speaker)) => speaker.music().pause(),
-                (2, _) => {
-                    self.music_playback += 1;
-                    if let Some(speaker) = &self.speaker {
-                        speaker.music().stop();
-                    }
-                }
-                (command @ (3 | 4), _) => {
+            match message.uint(3) {
+                0 => self.control_music(PlaybackCommand::Play),
+                1 => self.control_music(PlaybackCommand::Pause),
+                2 => self.control_music(PlaybackCommand::Stop),
+                command @ (3 | 4) => {
                     self.muted = command == 3;
                     self.service.mute_player(self.muted);
                     self.apply_volumes();
@@ -939,6 +970,32 @@ impl Engine {
         self.broadcast_media();
     }
 
+    fn play_address(&mut self, address: String) {
+        self.music_playback += 1;
+        let file = address.split(['?', '#']).next().and_then(|path| path.rsplit('/').next()).unwrap_or_default();
+        self.media_title = if file.is_empty() { "Home Assistant".into() } else { file.into() };
+        let (events, playback, home_assistant) = (self.events.clone(), self.music_playback, self.home_assistant.clone());
+        thread::spawn(move || events.send(Event::MusicDownloaded(playback, download(&address, &home_assistant))));
+    }
+
+    /// What Home Assistant itself plays here comes first, then Sendspin.
+    fn control_music(&mut self, command: PlaybackCommand) {
+        if !self.media_playing && self.sendspin.has_track() {
+            self.service.control_playback(command);
+        }
+        match (command, &self.speaker) {
+            (PlaybackCommand::Play, Some(speaker)) => speaker.music().play(),
+            (PlaybackCommand::Pause, Some(speaker)) => speaker.music().pause(),
+            (PlaybackCommand::Stop, _) => {
+                self.music_playback += 1;
+                if let Some(speaker) = &self.speaker {
+                    speaker.music().stop();
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn apply_volumes(&mut self) {
         let music = if self.muted { 0. } else { self.settings.media_volume };
         if let Some(speaker) = &mut self.speaker {
@@ -948,6 +1005,7 @@ impl Engine {
 
     fn update_media(&mut self) {
         let paused = self.speaker.as_ref().is_some_and(|speaker| speaker.music().is_paused());
+        self.service.show_own_music(self.media_playing.then(|| OwnMusic { title: self.media_title.clone(), playing: !paused }));
         let state = match self.phase {
             Phase::Speaking if self.announcing => MediaState::Announcing,
             _ if self.media_playing && paused => MediaState::Paused,

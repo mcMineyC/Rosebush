@@ -4644,6 +4644,7 @@ dependencies = [
 name = "rosebush-protocol"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "reqwest",
  "serde",
  "serde_json",
@@ -4832,7 +4833,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 [[package]]
 name = "sendspin"
 version = "0.4.0"
-source = "git+https://github.com/Sendspin/sendspin-rs?rev=18dc94f908b044e17bebaf0d96bbbbf1a5b43a9b#18dc94f908b044e17bebaf0d96bbbbf1a5b43a9b"
+source = "git+https://github.com/piffio/sendspin-rs?rev=524d5d2877161250caf15c2140e66cc05abdb662#524d5d2877161250caf15c2140e66cc05abdb662"
 dependencies = [
  "base64 0.22.1",
  "cpal",

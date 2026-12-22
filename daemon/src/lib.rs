@@ -2,6 +2,8 @@
 //! the voice satellite with its timers and media player, the Sendspin player and the notification sound.
 //! It works without the display, which connects through a unix socket.
 mod logging;
+mod artwork;
+mod remote;
 mod sendspin;
 mod service;
 pub mod settings;

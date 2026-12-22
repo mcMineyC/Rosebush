@@ -4,6 +4,7 @@ use crate::sendspin::{Command, Sendspin};
 use crate::upload::Upload;
 use crate::voice::{self, Satellite, Speaker};
 use crate::logging;
+use crate::remote::{self, Music, OwnMusic};
 use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoiceState, Volumes, WakeWord, from_line, socket_path, to_line, write_private};
 use std::collections::VecDeque;
 use std::fs::{self, DirBuilder};
@@ -32,6 +33,7 @@ struct Displays {
     connected: Vec<(usize, SyncSender<String>)>,
     voice: VoiceState,
     playback: PlaybackState,
+    cover: Vec<u8>,
     log: VecDeque<Event>,
 }
 
@@ -53,6 +55,8 @@ pub struct Service {
     chiming: AtomicBool,
     upload: Mutex<Option<Upload>>,
     displays: Mutex<Displays>,
+    /// What Home Assistant plays here by its address.
+    own_music: Mutex<Option<OwnMusic>>,
 }
 
 impl Service {
@@ -62,7 +66,7 @@ impl Service {
         let settings = Settings::load(folder).map_err(|error| format!("Could not read the settings: {error}"))?;
         let (lines, log) = mpsc::channel();
         logging::init(&settings.log_level, lines);
-        let service = Arc::new(Self { folder: folder.to_owned(), settings: Mutex::new(settings), satellite: Mutex::default(), sendspin: Mutex::default(), ducked: Arc::default(), chiming: AtomicBool::default(), upload: Mutex::default(), displays: Mutex::default() });
+        let service = Arc::new(Self { folder: folder.to_owned(), settings: Mutex::new(settings), satellite: Mutex::default(), sendspin: Mutex::default(), ducked: Arc::default(), chiming: AtomicBool::default(), upload: Mutex::default(), displays: Mutex::default(), own_music: Mutex::default() });
 
         let logged = service.clone();
         thread::spawn(move || {
@@ -77,6 +81,10 @@ impl Service {
         });
         service.start_voice(&mut service.satellite.lock().unwrap());
         service.start_sendspin();
+        let remote = service.settings.lock().unwrap().remote.clone();
+        if remote.enabled && let Err(error) = remote::start(service.clone(), remote) {
+            log::error!("{error}");
+        }
         let served = service.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
@@ -110,7 +118,7 @@ impl Service {
         let settings = self.shown_settings();
         let id = {
             let mut displays = self.displays.lock().unwrap();
-            let first = [settings, Event::Voice(displays.voice.clone()), Event::Playback(displays.playback.clone())];
+            let first = [settings, Event::Voice(displays.voice.clone()), Event::Playback(displays.playback.clone()), Event::Cover { image: displays.cover.clone() }];
             for event in first.iter().chain(&displays.log) {
                 // The queue is empty and longer than all of this.
                 let _ = sender.try_send(to_line(event));
@@ -150,6 +158,7 @@ impl Service {
                     satellite.tap();
                 }
             }
+            Request::EndOfSpeech => self.tell_satellite(Satellite::end_speech),
             Request::SetVoice(choices) => {
                 let mut satellite = self.satellite.lock().unwrap();
                 self.change_settings(|settings| settings.voice.choose(choices));
@@ -278,6 +287,15 @@ impl Service {
         }
     }
 
+    /// For the remote control, which sets this one alone.
+    pub(crate) fn choose_media_volume(self: &Arc<Self>, volume: u8) {
+        let volumes = {
+            let settings = self.settings.lock().unwrap();
+            Volumes { media: volume, assistant: percent(settings.voice.volume), notification: percent(settings.notification_volume) }
+        };
+        self.choose_volumes(volumes);
+    }
+
     // Notification sound
 
     fn chime(self: &Arc<Self>) {
@@ -392,6 +410,33 @@ impl Service {
         self.tell_player(Command::Playback(command));
     }
 
+    /// For whatever plays here: a sound from Home Assistant first, then Sendspin.
+    pub(crate) fn control_music(&self, command: PlaybackCommand) {
+        match &*self.satellite.lock().unwrap() {
+            Some(satellite) => satellite.control_music(command),
+            None => self.control_playback(command),
+        }
+    }
+
+    /// Plays a sound by its address. Returns false without a satellite, which would play it.
+    pub(crate) fn play_address(&self, address: String) -> bool {
+        let satellite = self.satellite.lock().unwrap();
+        if let Some(satellite) = &*satellite {
+            satellite.play_address(address);
+        }
+        satellite.is_some()
+    }
+
+    pub(crate) fn show_own_music(&self, music: Option<OwnMusic>) {
+        *self.own_music.lock().unwrap() = music;
+    }
+
+    pub(crate) fn music(&self) -> Music {
+        let own = self.own_music.lock().unwrap().clone();
+        let volume = percent(self.settings.lock().unwrap().voice.media_volume);
+        Music { own, sendspin: self.displays.lock().unwrap().playback.clone(), volume }
+    }
+
     pub(crate) fn mute_player(&self, muted: bool) {
         self.tell_player(Command::Mute(muted));
     }
@@ -410,6 +455,14 @@ impl Service {
             displays.send(&Event::Playback(state.clone()));
         }
         self.tell_satellite(|satellite| satellite.show_playback(state));
+    }
+
+    pub(crate) fn show_cover(&self, image: &[u8]) {
+        let mut displays = self.displays.lock().unwrap();
+        if displays.cover != image {
+            displays.cover = image.to_vec();
+            displays.send(&Event::Cover { image: image.to_vec() });
+        }
     }
 
     /// The Sendspin server changed the volume or the delay, or something here did.

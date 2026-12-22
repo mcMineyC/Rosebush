@@ -5,12 +5,17 @@ import { AppIcons } from "icons.slint";
 import { Theme } from "theme.slint";
 
 // Fills the screen during a conversation, like "Voice assistant · Listening" in Figma.
-// The microphone, the close button and a tap anywhere else all stop it.
+// While you speak, a tap ends the recording and gets the answer; the close button drops it.
+// Later, a tap anywhere stops it.
 export component VoiceScreen inherits Rectangle {
     property <bool> has-reply: Voice.phase == "speaking" || Voice.phase == "ringing";
 
+    function touched() {
+        if Voice.phase == "listening" { Voice.finished-speaking(); } else { Voice.tapped(); }
+    }
+
     background: MaterialPalette.background;
-    TouchArea { clicked => { Voice.tapped(); } }
+    TouchArea { clicked => { root.touched(); } }
 
     Label { x: 40px; y: 32px; text: Voice.phase == "ringing" ? "Timer" : "Voice assistant"; size: 24px; weight: Theme.medium; }
     TonalIconButton { x: 932px; y: 20px; width: 56px; height: 56px; icon: AppIcons.close; accessible-label: "Close"; clicked => { Voice.tapped(); } }
@@ -31,9 +36,9 @@ export component VoiceScreen inherits Rectangle {
             border-radius: 50px;
             background: MaterialPalette.primary;
             accessible-role: button;
-            accessible-label: "Stop";
-            accessible-action-default => { Voice.tapped(); }
-            StateLayerArea { width: 100%; height: 100%; border_radius: 50px; color: MaterialPalette.on_primary; clicked => { Voice.tapped(); } }
+            accessible-label: Voice.phase == "listening" ? "Done speaking" : "Stop";
+            accessible-action-default => { root.touched(); }
+            StateLayerArea { width: 100%; height: 100%; border_radius: 50px; color: MaterialPalette.on_primary; clicked => { root.touched(); } }
             Icon { width: 40px; source: Voice.phase == "ringing" ? AppIcons.alarm : Voice.phase == "speaking" ? AppIcons.volume-up : AppIcons.mic; colorize: MaterialPalette.on_primary; }
         }
     }
@@ -59,7 +64,7 @@ export component VoiceScreen inherits Rectangle {
         background: MaterialPalette.surface_container_high;
         Label {
             width: parent.width - 48px; horizontal-alignment: center; size: 18px;
-            text: Voice.phase == "listening" ? "Tap the microphone to stop listening" : Voice.phase == "ringing" ? "Tap to stop the timer" : "Tap to stop";
+            text: Voice.phase == "listening" ? "Tap when you have finished speaking" : Voice.phase == "ringing" ? "Tap to stop the timer" : "Tap to stop";
         }
     }
 }

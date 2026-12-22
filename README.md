@@ -61,7 +61,8 @@ working Assist pipeline with speech-to-text and text-to-speech.
 2. Or by hand: in Home Assistant, open Settings, Devices & services, add the discovered ESPHome device
    "Rosebush" (or ESPHome with this device's address and port 6053) and enter the key from the same page.
 3. Say the wake word and go straight on with your request; no sound plays in between. Or tap the talk
-   button on the For you page and speak after the sound. Tap the card to stop.
+   button on the For you page and speak after the sound. When you have finished, tap the screen to get the
+   answer without waiting for the silence to be noticed, or the cross to cancel.
 
 Wake words are detected on the device; sound goes to Home Assistant only after one, or after a tap.
 Replies, announcements, timers, follow-up questions and a media player work too. There is no echo
@@ -75,7 +76,7 @@ Rosebush is a [Sendspin](https://www.sendspin-audio.com) player. Servers such as
 to it in sync with other rooms, through the speaker chosen in Settings, Sound (at first the system's default).
 The server may ask you to allow a player that is not paired.
 
-- The Media page shows the track in the colours that the server sends, and its buttons control the group.
+- The Media page shows the track with its cover, and its buttons control the group.
   It shows the player from Home Assistant when that one plays and this display does not.
 - Music goes down while you talk with the assistant, and during announcements, timers and notifications.
 - In Home Assistant, the ESPHome device's media player shows whether music plays, and the media volume. The
@@ -111,6 +112,19 @@ open Settings, Sound, Notification sound and scan the code with a phone on the s
 it takes an MP3, M4A, WAV, FLAC or OGG file. It has a new secret address every time, and closes after
 the upload, when you leave that screen, or after ten minutes. It uses plain HTTP.
 
+## Media controls in Home Assistant
+
+The voice satellite brings a media player with play, pause, stop and volume; ESPHome offers no more than that.
+For next, previous, position, shuffle, repeat, the track and its cover, add the integration
+"Music Player Daemon (MPD)" as well: this device's address, port 6600, and the password under `remote` in
+`~/.local/share/rosebush/daemon.json`. Give this device a fixed address, because this integration does not find it again by itself.
+
+To say "pause" or "next song", expose these media players to Assist (Settings, Voice assistants, Expose) and
+put them in the same area as the voice satellite. Whether skipping, shuffle and repeat work depends on what plays the music.
+
+The password goes over the network unencrypted. It allows controlling the music and nothing else. To turn
+this off, set `enabled` under `remote` to `false` and restart `rosebush`.
+
 ## Put it on the Pi
 
 Needs 64-bit Raspberry Pi OS Lite (Bookworm or newer) with SSH on. Build `dist/rosebud` and `dist/rosebush` first, as described below.
@@ -122,7 +136,7 @@ It runs full screen without a desktop and starts at boot, as the services `roseb
 
 - Enter the Home Assistant token over SSH: `rosebud configure`, then `sudo systemctl restart rosebud`
 - List sound devices: `arecord -l` and `aplay -l`
-- Ports to allow: 6053 (voice), 8125 (uploading a sound) and 8928 (Sendspin)
+- Ports to allow: 6053 (voice), 8125 (uploading a sound), 8928 (Sendspin) and 6600 (media controls)
 - Logs: `journalctl -u rosebud -u rosebush -f`
 - Get the text console back: `sudo systemctl disable --now rosebud && sudo systemctl start getty@tty1`
 - Wrong resolution: add `video=HDMI-A-1:1024x600M@60` to the single line in `/boot/firmware/cmdline.txt`, then reboot.
@@ -147,7 +161,7 @@ A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
 - `src/home_assistant.rs`, `src/sync.rs`, `src/model.rs`: the connection to Home Assistant and what the screen shows of it.
 - `daemon/`: `rosebush`, everything with sound or a network port of its own: microphone, speaker, wake word,
   voice satellite with timers and media player (`daemon/src/voice/`),
-  the Sendspin player (`daemon/src/sendspin.rs`) and the upload page (`daemon/src/upload.rs`).
+  the Sendspin player (`daemon/src/sendspin.rs`), the media controls (`daemon/src/remote.rs`) and the upload page (`daemon/src/upload.rs`).
   It runs without the display and keeps its settings in `daemon.json` beside `settings.json`. Sounds and wake words are in `assets/voice/`, with their licences.
 - `src/companion.rs`: notifications through Home Assistant's `mobile_app` integration.
 - `ui/calendar.slint`: the calendar card.

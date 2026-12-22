@@ -7,7 +7,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Goes up when old and new programs no longer understand each other.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// From the display to the service.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -15,6 +15,8 @@ pub const VERSION: u32 = 3;
 pub enum Request {
     /// The talk button: starts listening, or stops whatever is going on.
     Tap,
+    /// Whoever is speaking has finished: Home Assistant answers what it has heard so far.
+    EndOfSpeech,
     SetVoice(VoiceChoices),
     /// Answered with `Event::Devices`.
     ListDevices,
@@ -33,13 +35,18 @@ pub enum Request {
     Playback { command: PlaybackCommand },
 }
 
-/// From the service to the display. A new connection first gets `Settings`, `Voice`, `Playback` and recent `Log` lines.
+/// From the service to the display. A new connection first gets `Settings`, `Voice`, `Playback`, `Cover` and recent `Log` lines.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Event {
     Settings(ServiceSettings),
     Voice(VoiceState),
     Playback(PlaybackState),
+    /// The cover of what plays through Sendspin, as a JPEG or PNG file. Empty for none.
+    Cover {
+        #[serde(with = "base64_text")]
+        image: Vec<u8>,
+    },
     Devices { microphones: Vec<String>, speakers: Vec<String> },
     /// The address of the upload page, or empty when it is closed. `problem` says why it could not open.
     Upload { address: String, problem: String },
@@ -105,6 +112,36 @@ pub enum PlaybackCommand {
     Previous,
     /// Seconds from the start of the track.
     Seek(f32),
+    Repeat(Repeat),
+    Shuffle(bool),
+}
+
+impl PlaybackCommand {
+    /// What Sendspin calls it, as in `PlaybackState::commands`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Play => "play",
+            Self::Pause => "pause",
+            Self::Stop => "stop",
+            Self::Next => "next",
+            Self::Previous => "previous",
+            Self::Seek(_) => "seek",
+            Self::Repeat(Repeat::Off) => "repeat_off",
+            Self::Repeat(Repeat::One) => "repeat_one",
+            Self::Repeat(Repeat::All) => "repeat_all",
+            Self::Shuffle(true) => "shuffle",
+            Self::Shuffle(false) => "unshuffle",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Repeat {
+    #[default]
+    Off,
+    One,
+    All,
 }
 
 /// What plays through Sendspin.
@@ -125,6 +162,12 @@ pub struct PlaybackState {
     pub length: f64,
     pub muted: bool,
     pub colours: Colours,
+    /// The web address of the cover, or empty.
+    pub artwork: String,
+    pub repeat: Repeat,
+    pub shuffle: bool,
+    /// What the server accepts at the moment, by `PlaybackCommand::name`.
+    pub commands: Vec<String>,
 }
 
 impl PlaybackState {
@@ -143,7 +186,7 @@ impl PlaybackState {
 /// Red, green and blue.
 pub type Rgb = [u8; 3];
 
-/// Colours that suit the music. The server guarantees readable contrast between a background
+/// Colours that suit the music. Nothing shows them yet; they are meant for lamps. The server guarantees readable contrast between a background
 /// and white (dark) or black (light) text, and between a background and its `on` colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Colours {
@@ -183,6 +226,20 @@ pub struct VoiceState {
     pub connected: bool,
 }
 
+/// Bytes as text, because a JSON list of numbers is several times as long.
+mod base64_text {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'a, D: Deserializer<'a>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        STANDARD.decode(String::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
 pub fn to_line(message: &impl Serialize) -> String {
     let mut line = serde_json::to_string(message).expect("messages are plain data");
     line.push('\n');
@@ -190,7 +247,9 @@ pub fn to_line(message: &impl Serialize) -> String {
 }
 
 pub fn from_line<T: DeserializeOwned>(line: &str) -> Result<T> {
-    serde_json::from_str(line).map_err(|error| Error::new(ErrorKind::InvalidData, error))
+    // Not in one step: with serde_json's "arbitrary_precision", which the Sendspin library turns on,
+    // that fails for tagged enums with fractions.
+    serde_json::from_str(line).and_then(serde_json::from_value).map_err(|error| Error::new(ErrorKind::InvalidData, error))
 }
 
 /// Where both programs keep their files.
@@ -235,12 +294,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn covers_survive() {
+        let cover = Event::Cover { image: (0..=255).collect() };
+        assert_eq!(from_line::<Event>(&to_line(&cover)).unwrap(), cover);
+    }
+
+    #[test]
+    fn fractions_survive() {
+        let state = PlaybackState { position: 86.137, speed: 1., ..Default::default() };
+        let Event::Playback(read) = from_line(&to_line(&Event::Playback(state.clone()))).unwrap() else { panic!("another event") };
+        assert_eq!(read, state);
+    }
+
+    #[test]
     fn messages_fit_on_one_line_and_survive_it() {
         let state = VoiceState { phase: VoicePhase::Speaking, reply: "Two\nlines “quoted”".into(), ..Default::default() };
         let line = to_line(&Event::Voice(state.clone()));
         assert_eq!(line.matches('\n').count(), 1);
         assert_eq!(from_line::<Event>(&line).unwrap(), Event::Voice(state));
-        for command in [PlaybackCommand::Pause, PlaybackCommand::Seek(12.5)] {
+        for command in [PlaybackCommand::Pause, PlaybackCommand::Seek(12.5), PlaybackCommand::Repeat(Repeat::One)] {
             let request = Request::Playback { command };
             assert_eq!(from_line::<Request>(&to_line(&request)).unwrap(), request);
         }

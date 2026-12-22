@@ -230,15 +230,6 @@ export global Player {
     in-out property <bool> has-art;
     in-out property <image> art;
 
-    // Colours that suit the music, if the player knows any.
-    in-out property <bool> tinted;
-    in-out property <color> background;
-    in-out property <color> foreground;
-    // The stand-in for missing album art.
-    in-out property <color> cover-start: #8a6d8f;
-    in-out property <color> cover-middle: #d98a7c;
-    in-out property <color> cover-end: #4b3f7a;
-
     // This display as a Sendspin player. `server` is the connected one, or empty.
     in-out property <bool> sendspin: true;
     in-out property <string> server;
@@ -361,6 +352,8 @@ export global Voice {
     in-out property <string> pair-status;
 
     callback tapped();
+    // Answers what was said so far.
+    callback finished-speaking();
     callback changed-setting();
     callback pair();
     // Looks up `microphones` and `speakers` again.

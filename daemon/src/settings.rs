@@ -1,4 +1,5 @@
 //! The service's own settings, in `daemon.json`. Nobody else writes that file.
+pub use crate::remote::RemoteSettings;
 pub use crate::sendspin::SendspinSettings;
 pub use crate::voice::VoiceSettings;
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,8 @@ const FILE: &str = "daemon.json";
 pub struct Settings {
     pub voice: VoiceSettings,
     pub sendspin: SendspinSettings,
+    /// For Home Assistant's MPD integration.
+    pub remote: RemoteSettings,
     pub notification_volume: f32,
     /// The name of the uploaded sound, or empty for the built-in one.
     pub notification_sound: String,
@@ -28,6 +31,7 @@ impl Default for Settings {
         Self {
             voice: VoiceSettings::default(),
             sendspin: SendspinSettings::default(),
+            remote: RemoteSettings::default(),
             notification_volume: 0.7,
             notification_sound: String::new(),
             upload_port: 8125,

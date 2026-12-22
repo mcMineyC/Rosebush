@@ -3,14 +3,17 @@ takes commands on standard input and reports on standard output. Nothing is anno
 
 import asyncio
 import json
+import logging
 import math
 import struct
 import sys
 
+from PIL import Image
 from aiosendspin.models.types import MediaCommand
 from aiosendspin.noise.keys import Identity
 from aiosendspin.noise.trust_store import InMemoryServerPairingStore
 from aiosendspin.server import AudioFormat, ClientConnectedEvent, ClientDisconnectedEvent, SendspinServer
+from aiosendspin.server.roles.artwork.v1 import ArtworkV1Role
 from aiosendspin.server.roles.color.state import Color
 from aiosendspin.server.roles.controller import events as control
 from aiosendspin.server.roles.metadata.state import Metadata
@@ -27,9 +30,32 @@ def say(what, **data):
     print(json.dumps({"event": what, **data}), flush=True)
 
 
+class Complaints(logging.Handler):
+    """Reports what this library tolerates from older players, because other servers do not."""
+
+    def emit(self, record):
+        text = record.getMessage()
+        # The player's library cannot do without these yet.
+        if "non-compliant client" in text and "artwork" not in text:
+            say("complaint", text=text)
+
+
+logging.getLogger("aiosendspin").addHandler(Complaints())
+# Images in parts, as in the current specification. This library would send older players one message.
+in_parts, whole = (lambda role: False), ArtworkV1Role.uses_single_message_framing
+ArtworkV1Role.uses_single_message_framing = in_parts
+
+
+def cover(*colour):
+    """A noisy picture, so that it needs more than one part."""
+    noise = Image.effect_noise((1000, 1000), 60)
+    return Image.composite(Image.new("RGB", noise.size, colour), Image.merge("RGB", [noise] * 3), Image.new("L", noise.size, 200))
+
+
 async def main():
     server = SendspinServer(asyncio.get_running_loop(), Identity.generate(), "Test Music", pairing_store=InMemoryServerPairingStore())
-    commands = [MediaCommand.PLAY, MediaCommand.PAUSE, MediaCommand.STOP, MediaCommand.NEXT, MediaCommand.PREVIOUS, MediaCommand.SEEK]
+    commands = [MediaCommand.PLAY, MediaCommand.PAUSE, MediaCommand.STOP, MediaCommand.NEXT, MediaCommand.PREVIOUS, MediaCommand.SEEK,
+                MediaCommand.REPEAT_OFF, MediaCommand.REPEAT_ONE, MediaCommand.REPEAT_ALL, MediaCommand.SHUFFLE, MediaCommand.UNSHUFFLE]
     client, playing = None, None
     names = {
         control.ControllerPlayEvent: "play", control.ControllerPauseEvent: "pause", control.ControllerStopEvent: "stop",
@@ -41,6 +67,12 @@ async def main():
             say("command", command=name)
         elif isinstance(event, control.ControllerSeekEvent):
             say("command", command="seek", position=event.position_ms)
+        elif isinstance(event, control.ControllerRepeatEvent):
+            say("command", command="repeat", mode=event.mode.value)
+            client.group.group_role("controller").set_repeat(event.mode)
+        elif isinstance(event, control.ControllerShuffleEvent):
+            say("command", command="shuffle", on=event.shuffle)
+            client.group.group_role("controller").set_shuffle(event.shuffle)
 
     def client_event(_, event):
         if isinstance(event, VolumeChangedEvent):
@@ -54,7 +86,7 @@ async def main():
         fresh = client is None
         client = server.get_client(client_id)
         # The roles become active once the approval has reached the player.
-        while len(client.active_role_ids) < 4:
+        while len(client.active_role_ids) < 5:
             await asyncio.sleep(0.05)
         if fresh:
             client.add_event_listener(client_event)
@@ -90,6 +122,7 @@ async def main():
         elif command == "play":
             role("metadata").set_metadata(Metadata(title=argument, artist="Test Band", album="Test Album", track_progress=30_000, track_duration=200_000, playback_speed=1000))
             role("color").set_color(Color(background_dark=(20, 60, 50), background_light=(200, 240, 225), primary=(40, 160, 120), accent=(240, 180, 60), on_dark=(190, 240, 215), on_light=(10, 70, 50)))
+            await role("artwork").set_album_artwork(cover(200, 30, 30))
             playing = asyncio.create_task(stream())
         elif command == "pause":
             playing.cancel()
@@ -100,6 +133,11 @@ async def main():
             at = server.clock.now_us() + 2_500_000
             role("metadata").set_metadata(Metadata(title=argument, artist="Next Band", track_progress=0, track_duration=90_000, playback_speed=1000), timestamp_us=at)
             role("color").set_color(Color(background_dark=(70, 20, 60), primary=(200, 60, 160), on_dark=(250, 200, 235)), timestamp_us=at)
+            await role("artwork").set_album_artwork(cover(30, 200, 30), timestamp_us=at)
+        elif command == "cover":
+            # "whole" or "parts", or "none" for no cover.
+            ArtworkV1Role.uses_single_message_framing = whole if argument == "whole" else in_parts
+            await role("artwork").set_album_artwork(None if argument == "none" else cover(30, 30, 200))
         elif command == "volume":
             role("player").set_volume(int(argument))
         elif command == "mute":
