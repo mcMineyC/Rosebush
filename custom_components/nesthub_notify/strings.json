@@ -1,0 +1,24 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect a NestHub display",
+        "description": "Enter the display's reachable host and the notify API token shown in its Browser Mod settings.",
+        "data": {
+          "name": "Device name",
+          "host": "Display host or IP address",
+          "port": "Receiver port",
+          "token": "Notify API token"
+        }
+      }
+    },
+    "error": {
+      "invalid_host": "Enter a host name or IP address without a URL path.",
+      "invalid_name": "Enter a device name.",
+      "invalid_token": "Enter the notify API token."
+    },
+    "abort": {
+      "already_configured": "This display is already configured."
+    }
+  }
+}

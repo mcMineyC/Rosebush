@@ -1,0 +1,66 @@
+import { MaterialPalette, Icon, TonalIconButton, TextButton, Switch, ScrollView } from "@material";
+import { Card, Label } from "tiles.slint";
+import { Alerts } from "state.slint";
+import { AppIcons } from "icons.slint";
+import { Theme } from "theme.slint";
+
+// Opened with the bell, or by tapping a banner.
+export component NotificationPanel inherits Rectangle {
+    background: MaterialPalette.background_modal;
+    TouchArea { clicked => { Alerts.panel-open = false; } }
+
+    Rectangle {
+        x: root.width - self.width - 24px;
+        y: 18px;
+        width: 520px;
+        height: 564px;
+        border-radius: Theme.corner-tile;
+        background: MaterialPalette.surface_container;
+        TouchArea { }
+
+        Label { x: 28px; y: 28px; text: "Notifications"; size: 28px; weight: Theme.medium; }
+        TonalIconButton { x: 440px; y: 20px; width: 56px; height: 56px; icon: AppIcons.close; accessible-label: "Close"; clicked => { Alerts.panel-open = false; } }
+
+        Icon { x: 28px; y: 98px; width: 24px; source: AppIcons.do-not-disturb; colorize: MaterialPalette.on_surface_variant; }
+        Label { x: 64px; y: 99px; text: "Do not disturb"; size: 18px; }
+        Switch {
+            x: 440px; y: 94px; width: 52px; height: 32px;
+            accessible-label: "Do not disturb";
+            checked <=> Alerts.do-not-disturb;
+            checked_state_changed(checked) => { Alerts.do-not-disturb-changed(checked); }
+        }
+
+        if Alerts.items.length == 0: Label { x: 28px; y: 290px; width: 464px; horizontal-alignment: center; text: "No notifications"; size: 18px; color: MaterialPalette.on_surface_variant; }
+        ScrollView {
+            x: 20px; y: 144px; width: 484px; height: 352px;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always_off;
+            content-width: self.visible-width;
+            content-height: Alerts.items.length * 92px;
+            for item[i] in Alerts.items: Card {
+                x: 0; y: i * 92px; width: 474px; height: 84px;
+                background: item.unread ? MaterialPalette.secondary_container : MaterialPalette.surface_container_highest;
+                Label { x: 20px; y: 12px; width: 320px; text: item.title; size: 18px; weight: Theme.medium; }
+                Label { x: 350px; y: 14px; width: 104px; horizontal-alignment: right; text: item.age; size: 14px; color: MaterialPalette.on_surface_variant; }
+                Label { x: 20px; y: 38px; width: 434px; height: 40px; text: item.message; size: 14px; wrap: word-wrap; color: MaterialPalette.on_surface_variant; }
+            }
+        }
+        if Alerts.items.length > 0: TextButton { x: 380px; y: 508px; width: 112px; height: 40px; text: "Clear all"; clicked => { Alerts.cleared(); } }
+    }
+}
+
+// Slides in at the top when a notification arrives or a request fails.
+export component Banner inherits Card {
+    width: 560px;
+    height: 84px;
+    clickable: true;
+    background: MaterialPalette.inverse_surface;
+    foreground: MaterialPalette.inverse_on_surface;
+    clicked => {
+        Alerts.banner-title = "";
+        Alerts.panel-open = true;
+        Alerts.opened();
+    }
+    Icon { x: 24px; y: 28px; width: 28px; source: AppIcons.notifications; colorize: MaterialPalette.inverse_on_surface; }
+    Label { x: 72px; y: 16px; width: 464px; text: Alerts.banner-title; size: 18px; weight: Theme.medium; color: MaterialPalette.inverse_on_surface; }
+    Label { x: 72px; y: 44px; width: 464px; text: Alerts.banner-text; size: 16px; color: MaterialPalette.inverse_on_surface; }
+}

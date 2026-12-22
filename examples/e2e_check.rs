@@ -1,0 +1,280 @@
+//! Runs the whole app against a stand-in Home Assistant: real touches, real
+//! network calls, separate settings. Usage: cargo run --example e2e_check -- <output folder>
+#[path = "support/driver.rs"]
+mod driver;
+#[path = "support/mock.rs"]
+mod mock;
+use driver::{act, after, down, mv, play, shot, tap, type_text, until, up};
+use mock::{Mock, TOKEN};
+use rosebush::{Agenda, Alerts, Clock, Home, Player, Setup, settings::Settings};
+use serde_json::json;
+use slint::{ComponentHandle, Model};
+use std::sync::atomic::Ordering;
+
+const NOTIFY_PORT: u16 = 18124;
+
+fn post_notification(token: &str, title: &str, message: &str) -> u16 {
+    let response = reqwest::blocking::Client::new()
+        .post(format!("http://127.0.0.1:{NOTIFY_PORT}/api/notify"))
+        .bearer_auth(token)
+        .json(&json!({"title": title, "message": message}))
+        .send();
+    response.unwrap().status().as_u16()
+}
+
+fn main() {
+    let folder = driver::output_folder();
+    let shot = |name| shot(&folder, name);
+    let data = std::env::temp_dir().join(format!("rosebush-e2e-{}", std::process::id()));
+    // SAFETY: no other thread runs yet.
+    unsafe { std::env::set_var("XDG_DATA_HOME", &data) };
+    let mut settings = Settings { notification_port: NOTIFY_PORT, browser_mod_enabled: true, ..Default::default() };
+    settings.voice.enabled = false;
+    settings.save().unwrap();
+    let notify_token = settings.notification_api_token;
+
+    let mock = Mock::start(0);
+    let ui = rosebush::create().unwrap();
+    let app = rosebush::app::App::start(&ui).unwrap();
+    // Gives each step its own handle on the mock.
+    macro_rules! with {
+        ($mock:ident, $step:expr) => {{
+            let $mock = mock.clone();
+            $step
+        }};
+    }
+    // Waits for exactly these service calls.
+    let calls = |wanted: Vec<(&'static str, serde_json::Value)>| {
+        let (count, check) = (mock.clone(), mock.clone());
+        let expected = wanted.len();
+        [
+            until("service call", move |_| count.call_count() >= expected),
+            after(250, move |_| {
+                let wanted: Vec<_> = wanted.iter().map(|(service, data)| ((*service).to_owned(), data.clone())).collect();
+                assert_eq!(check.take_calls(), wanted);
+            }),
+        ]
+    };
+
+    let mut steps = vec![
+        act(|ui| {
+            assert_eq!(ui.global::<Home>().get_connection_note(), "Home Assistant is not set up");
+            assert!(!ui.global::<Home>().get_light_available() && !ui.global::<Player>().get_available());
+        }),
+        shot("01-not-set-up"),
+        // A wrong token must stop after one try, or Home Assistant may ban the display.
+        act(|ui| tap(ui, 920., 46.)),
+        act(|ui| assert!(ui.global::<Setup>().get_open(), "settings open")),
+        act(|ui| tap(ui, 196., 384.)),
+        act(|ui| tap(ui, 600., 172.)),
+        with!(mock, act(move |ui| type_text(ui, &mock.url))),
+        act(|ui| tap(ui, 600., 240.)),
+        act(|ui| type_text(ui, "wrong")),
+        with!(mock, act(move |ui| {
+            assert_eq!(ui.global::<Setup>().get_url(), mock.url, "only ever connect to the stand-in");
+            tap(ui, 902., 304.);
+        })),
+        until("refused token", |ui| ui.global::<Setup>().get_status() == "Home Assistant refused the access token"),
+        shot("02-refused"),
+        with!(mock, after(5500, move |_| assert_eq!(mock.logins.load(Ordering::Relaxed), 1, "no retry with a refused token"))),
+        act(|ui| ui.global::<Setup>().set_token("".into())),
+        act(|ui| tap(ui, 600., 240.)),
+        act(|ui| type_text(ui, TOKEN)),
+        with!(mock, act(move |ui| {
+            assert_eq!(ui.global::<Setup>().get_url(), mock.url, "only ever connect to the stand-in");
+            tap(ui, 902., 304.);
+        })),
+        until("connected", |ui| ui.global::<Setup>().get_status() == "Connected"),
+        act(|ui| assert_eq!(ui.global::<Setup>().get_dashboards().row_count(), 2)),
+        shot("03-connected"),
+        act(|_| {
+            let saved = Settings::load().unwrap();
+            assert_eq!(saved.home_assistant_token, TOKEN, "settings are saved");
+        }),
+        act(|ui| tap(ui, 40., 39.)),
+        until("live data", |ui| ui.global::<Agenda>().get_next_title() == "Swimming lesson"),
+        act(|ui| {
+            let (home, agenda, player) = (ui.global::<Home>(), ui.global::<Agenda>(), ui.global::<Player>());
+            assert_eq!((home.get_light_name().as_str(), home.get_lights_level()), ("Bed", 50.));
+            assert_eq!(home.get_target_temperature(), 68);
+            assert_eq!(home.get_climate_status(), "Heating");
+            assert_eq!(home.get_connection_note(), "");
+            assert_eq!(agenda.get_weather(), "54° Partly cloudy");
+            assert_ne!(agenda.get_alarm(), "");
+            assert_eq!(player.get_title(), "First Song");
+        }),
+        until("album art", |ui| ui.global::<Player>().get_has_art()),
+        shot("04-for-you"),
+        act(|ui| tap(ui, 836., 430.)),
+    ];
+    steps.extend(calls(vec![("script.turn_on", json!({"entity_id": ["script.good_morning"]}))]));
+    steps.extend([
+        act(|ui| assert!(ui.global::<Home>().get_routine_done())),
+        act(|ui| tap(ui, 625., 45.)),
+        act(|ui| assert_eq!(ui.get_page(), 3)),
+        shot("05-home-control"),
+        act(|ui| tap(ui, 180., 200.)),
+        act(|ui| assert!(!ui.global::<Home>().get_lights_on(), "the tap shows at once")),
+    ]);
+    steps.extend(calls(vec![("light.turn_off", json!({"entity_id": ["light.bed"]}))]));
+    steps.push(act(|ui| tap(ui, 180., 200.)));
+    steps.extend(calls(vec![("light.turn_on", json!({"entity_id": ["light.bed"]}))]));
+    // Drag right by a quarter of the card. Only the final level goes out.
+    steps.push(act(|ui| {
+        down(ui, 150., 200.);
+        mv(ui, 170., 200.);
+        mv(ui, 256., 200.);
+        up(ui, 256., 200.);
+    }));
+    steps.extend(calls(vec![("light.turn_on", json!({"entity_id": ["light.bed"], "brightness_pct": 75}))]));
+    steps.extend([
+        act(|ui| assert_eq!(ui.global::<Home>().get_lights_level(), 75.)),
+        // An update from elsewhere must not break a drag in progress.
+        act(|ui| {
+            down(ui, 150., 200.);
+            mv(ui, 170., 200.);
+        }),
+        with!(mock, act(move |_| mock.change("light.bed", |state| state["attributes"]["brightness"] = json!(26)))),
+        after(400, |ui| {
+            mv(ui, 107.6, 200.);
+            up(ui, 107.6, 200.);
+        }),
+    ]);
+    steps.extend(calls(vec![("light.turn_on", json!({"entity_id": ["light.bed"], "brightness_pct": 65}))]));
+    // Hold for the light controls, then pick rose.
+    steps.push(act(|ui| down(ui, 180., 200.)));
+    steps.push(after(800, |ui| up(ui, 180., 200.)));
+    steps.push(act(|ui| {
+        let home = ui.global::<Home>();
+        assert!(home.get_show_light_controls());
+        assert_eq!((home.get_popup_name().as_str(), home.get_popup_colour(), home.get_popup_level()), ("Bed", 0, 65.));
+    }));
+    steps.push(act(|ui| tap(ui, 808., 376.)));
+    steps.extend(calls(vec![("light.turn_on", json!({"entity_id": ["light.bed"], "rgb_color": [255, 80, 130]}))]));
+    steps.push(shot("06-light-controls"));
+    steps.push(act(|ui| tap(ui, 896., 92.)));
+    // Three quick taps make one request.
+    steps.push(act(|ui| {
+        tap(ui, 892., 298.);
+        tap(ui, 892., 298.);
+        tap(ui, 892., 298.);
+    }));
+    steps.push(act(|ui| assert_eq!(ui.global::<Home>().get_target_temperature(), 71)));
+    steps.extend(calls(vec![("climate.set_temperature", json!({"entity_id": ["climate.hall"], "temperature": 71}))]));
+    // Scroll down the dashboard. The drag starts on a tile and must not press it.
+    steps.push(act(|ui| down(ui, 640., 420.)));
+    for y in [400., 340., 280., 220., 160., 100.] {
+        steps.push(after(20, move |ui| mv(ui, 640., y)));
+    }
+    steps.push(after(300, |ui| up(ui, 640., 100.)));
+    steps.push(shot("07-dashboard"));
+    steps.extend([
+        with!(mock, act(move |_| assert_eq!(mock.take_calls(), [], "scrolling presses nothing"))),
+        act(|ui| {
+            let tiles: Vec<_> = ui.global::<Home>().get_tiles().iter().map(|tile| (tile.title.to_string(), tile.status.to_string())).collect();
+            assert_eq!(tiles.len(), 11);
+            let glyph = |title: &str| ui.global::<Home>().get_tiles().iter().find(|tile| tile.title == title).unwrap().glyph;
+            assert_eq!((glyph("Grill light").as_str(), glyph("Server").as_str(), glyph("Bed").as_str()), ("\u{f06a6}", "\u{f0c54}", "\u{e0f0}"));
+            assert_eq!(ui.global::<Home>().get_badges().iter().map(|badge| badge.text.to_string()).collect::<Vec<_>>(), ["412 W", "Desk chargers · On"]);
+            let calendar = ui.global::<Home>().get_tiles().iter().find(|tile| tile.kind == "calendar").unwrap();
+            let events: Vec<_> = calendar.days.iter().map(|day| day.events.row_count()).collect();
+            assert_eq!(events, [1, 1, 0, 0, 0, 0, 0]);
+            assert!(tiles.contains(&("Power".into(), "412 W".into())) && tiles.contains(&("Server".into(), "On".into())), "{tiles:?}");
+        }),
+        // A change elsewhere in the home shows up by itself.
+        with!(mock, act(move |_| mock.change("sensor.power", |state| state["state"] = "99".into()))),
+        until("live sensor", |ui| ui.global::<Home>().get_tiles().iter().any(|tile| tile.status == "99 W")),
+        // A refused request puts the old state back and says so.
+        act(|ui| tap(ui, 465., 45.)),
+        with!(mock, act(move |_| mock.refuse_services(true))),
+        act(|ui| tap(ui, 322., 342.)),
+        until("failure banner", |ui| ui.global::<Alerts>().get_banner_title() == "That did not work"),
+        act(|ui| assert!(ui.global::<Player>().get_playing(), "still playing")),
+        shot("08-failed-request"),
+        with!(mock, act(move |_| mock.refuse_services(false))),
+        act(|ui| tap(ui, 322., 342.)),
+    ]);
+    steps.extend(calls(vec![("media_player.media_pause", json!({"entity_id": ["media_player.den"]}))]));
+    steps.push(act(|ui| tap(ui, 414., 342.)));
+    steps.extend(calls(vec![("media_player.media_next_track", json!({"entity_id": ["media_player.den"]}))]));
+    steps.push(until("next song", |ui| ui.global::<Player>().get_title() == "Second Song"));
+    steps.push(act(|ui| tap(ui, 240., 480.)));
+    steps.extend(calls(vec![("media_player.volume_set", json!({"entity_id": ["media_player.den"], "volume_level": 0.25}))]));
+    steps.push(act(|ui| tap(ui, 322., 248.)));
+    steps.extend(calls(vec![("media_player.media_seek", json!({"entity_id": ["media_player.den"], "seek_position": 120.0}))]));
+    steps.push(shot("09-media"));
+    let token = notify_token.clone();
+    steps.extend([
+        act(|ui| tap(ui, 310., 45.)),
+        shot("10-today"),
+        // Notifications from Home Assistant over HTTP and through Browser Mod.
+        after(6000, |ui| assert_eq!(ui.global::<Alerts>().get_banner_title(), "", "the banner goes away")),
+        act(|_| assert_eq!(post_notification("nope", "Bad", "Bad"), 401)),
+        act(move |_| assert_eq!(post_notification(&token, "Front door", "Motion near the entry"), 202)),
+        until("banner", |ui| ui.global::<Alerts>().get_banner_title() == "Front door"),
+        shot("11-banner"),
+        with!(mock, act(move |_| mock.browser_mod("Hello from Browser Mod"))),
+        until("Browser Mod", |ui| ui.global::<Alerts>().get_banner_text() == "Hello from Browser Mod"),
+        act(|ui| assert!(ui.global::<Alerts>().get_unread() >= 2)),
+        act(|ui| ui.global::<Alerts>().set_banner_title("".into())),
+        act(|ui| tap(ui, 852., 46.)),
+        act(|ui| assert_eq!(ui.global::<Alerts>().get_unread(), 0, "opening marks as read")),
+        shot("12-notifications"),
+        // Do not disturb keeps the history but shows no banner.
+        act(|ui| tap(ui, 946., 128.)),
+        act(|ui| assert!(ui.global::<Alerts>().get_do_not_disturb())),
+        act(move |_| assert_eq!(post_notification(&notify_token, "Quiet", "No banner"), 202)),
+        until("quiet notification", |ui| ui.global::<Alerts>().get_items().iter().any(|item| item.title == "Quiet")),
+        act(|ui| assert_eq!(ui.global::<Alerts>().get_banner_title(), "")),
+        act(|ui| tap(ui, 100., 300.)),
+        act(|ui| assert!(!ui.global::<Alerts>().get_panel_open())),
+        // Losing Home Assistant and getting it back, with a change in between.
+        with!(mock, act(move |_| mock.accept(false))),
+        until("offline", |ui| ui.global::<Home>().get_connection_note() == "Home Assistant is offline"),
+        act(|ui| tap(ui, 625., 45.)),
+        act(|ui| tap(ui, 824., 298.)),
+        until("offline banner", |ui| ui.global::<Alerts>().get_banner_title() == "Home Assistant is not connected"),
+        act(|ui| assert_eq!(ui.global::<Home>().get_target_temperature(), 71, "offline taps change nothing")),
+        shot("13-offline"),
+        with!(mock, act(move |_| {
+            mock.change("climate.hall", |state| state["attributes"]["temperature"] = json!(60));
+            mock.accept(true);
+        })),
+        until("reconnected", |ui| ui.global::<Home>().get_connection_note() == "" && ui.global::<Home>().get_target_temperature() == 60),
+        // Display settings.
+        act(|ui| tap(ui, 920., 46.)),
+        act(|ui| tap(ui, 196., 174.)),
+        act(|ui| tap(ui, 934., 379.)),
+        act(|ui| tap(ui, 760., 472.)),
+        act(|ui| {
+            let saved = Settings::load().unwrap();
+            assert_eq!((saved.use_24_hour_mode, saved.theme_seed.as_str(), saved.do_not_disturb), (true, "#d8a85e", true));
+            assert_eq!(ui.global::<Clock>().get_time().len(), 5);
+        }),
+        shot("14-display-settings"),
+        act(|ui| tap(ui, 934., 286.)),
+        act(|ui| tap(ui, 196., 454.)),
+        shot("15-notification-settings-light"),
+        act(|ui| tap(ui, 196., 524.)),
+        shot("16-logs"),
+        act(|ui| assert!(ui.global::<Setup>().get_logs().row_count() > 3)),
+        // Another dashboard replaces the cards.
+        act(|ui| tap(ui, 196., 384.)),
+        act(|ui| tap(ui, 840., 364.)),
+        until("other dashboard", |ui| ui.global::<Home>().get_tiles().row_count() == 1),
+        act(|ui| tap(ui, 40., 39.)),
+        shot("17-light-theme"),
+        act(|ui| tap(ui, 920., 46.)),
+        act(|ui| tap(ui, 196., 174.)),
+        act(|ui| tap(ui, 850., 193.)),
+        shot("18-dimmed"),
+        after(1200, |_| assert!(Settings::load().unwrap().device_brightness < 90.)),
+    ]);
+    play(&ui, steps);
+    drop(app);
+
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(data.join("rosebush/settings.json")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "only the owner can read the token");
+    std::fs::remove_dir_all(data).unwrap();
+}

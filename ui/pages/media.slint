@@ -1,0 +1,65 @@
+import { MaterialPalette, Icon, TonalIconButton, HorizontalDivider, Slider, StateLayerArea, MaterialAnimations } from "@material";
+import { Card, Label } from "../tiles.slint";
+import { Player } from "../state.slint";
+import { AppIcons } from "../icons.slint";
+import { Theme } from "../theme.slint";
+
+export component MediaPage {
+    Card {
+        x: 0; y: 0; width: 492px; height: 428px;
+        background: MaterialPalette.surface_container_high;
+        Label { x: 28px; y: 24px; text: Player.playlist; size: 14px; weight: Theme.medium; color: MaterialPalette.on_surface_variant; }
+        Label { x: 28px; y: 46px; width: 436px; text: Player.title; size: 36px; }
+        Label { x: 28px; y: 94px; width: 436px; text: Player.artist; size: 20px; color: MaterialPalette.on_surface_variant; }
+        Slider {
+            x: 28px; y: 134px; width: 436px; height: 44px;
+            enabled: Player.available; maximum: Player.length; value <=> Player.position;
+            released(value) => { Player.request-seek(value); }
+            accessible-label: "Playback position";
+        }
+        Label { x: 28px; y: 182px; text: Player.clock-text(Player.position); size: 16px; }
+        Label { x: 364px; y: 182px; width: 100px; horizontal-alignment: right; text: Player.clock-text(Player.length); size: 16px; }
+
+        TonalIconButton { x: 126px; y: 222px; width: 56px; height: 56px; icon: AppIcons.skip-previous; accessible-label: "Previous"; enabled: Player.available; clicked => { Player.position = 0; Player.request-previous(); } }
+        // The corners tighten while playing and round off when paused.
+        Rectangle {
+            x: 206px; y: 210px; width: 80px; height: 80px;
+            border-radius: Player.playing ? Theme.corner-xl : 40px;
+            background: MaterialPalette.primary;
+            animate border-radius { duration: MaterialAnimations.emphasized_accelerate_duration; easing: MaterialAnimations.emphasized_easing; }
+            accessible-role: button;
+            accessible-label: Player.playing ? "Pause" : "Play";
+            accessible-action-default => { Player.play-pause(); }
+            StateLayerArea {
+                width: 100%; height: 100%;
+                border_radius: parent.border-radius;
+                color: MaterialPalette.on_primary;
+                enabled: Player.available;
+                clicked => { Player.play-pause(); }
+            }
+            Icon { width: 36px; source: Player.playing ? AppIcons.pause : AppIcons.play-arrow; colorize: MaterialPalette.on_primary; }
+        }
+        TonalIconButton { x: 310px; y: 222px; width: 56px; height: 56px; icon: AppIcons.skip-next; accessible-label: "Next"; enabled: Player.available; clicked => { Player.position = 0; Player.request-next(); } }
+
+        HorizontalDivider { x: 28px; y: 310px; width: 436px; }
+        Icon { x: 28px; y: 327px; width: 24px; source: AppIcons.location-on; }
+        Label { x: 64px; y: 326px; width: 290px; text: Player.available ? "Playing in " + Player.room : "No player connected"; size: 18px; }
+        Label { x: 364px; y: 328px; width: 100px; horizontal-alignment: right; text: round(Player.volume) + "%"; size: 16px; }
+        Icon { x: 28px; y: 376px; width: 24px; source: AppIcons.volume-up; }
+        Slider {
+            x: 64px; y: 366px; width: 400px; height: 44px;
+            enabled: Player.available; value <=> Player.volume;
+            released(value) => { Player.request-volume(value); }
+            accessible-label: "Volume";
+        }
+    }
+    // Album art, or a stand-in while there is none.
+    Rectangle {
+        x: 508px; y: 0; width: 364px; height: 428px;
+        border-radius: Theme.corner-xl;
+        background: @linear-gradient(160deg, #8a6d8f 0%, #d98a7c 55%, #4b3f7a 100%);
+        if !Player.has-art: Icon { width: 96px; source: AppIcons.music-note; colorize: #ffffffcc; }
+        clip: true;
+        if Player.has-art: Image { width: 100%; height: 100%; source: Player.art; image-fit: cover; }
+    }
+}

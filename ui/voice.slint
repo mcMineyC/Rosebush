@@ -1,0 +1,77 @@
+import { MaterialPalette, Icon, TonalIconButton, CircularProgressIndicator, StateLayerArea } from "@material";
+import { Card, Label } from "tiles.slint";
+import { Voice } from "state.slint";
+import { AppIcons } from "icons.slint";
+import { Theme } from "theme.slint";
+
+// Fills the screen during a conversation, like "Voice assistant · Listening" in Figma.
+// The microphone, the close button and a tap anywhere else all stop it.
+export component VoiceScreen inherits Rectangle {
+    property <bool> has-reply: Voice.phase == "speaking" || Voice.phase == "ringing";
+
+    background: MaterialPalette.background;
+    TouchArea { clicked => { Voice.tapped(); } }
+
+    Label { x: 40px; y: 32px; text: Voice.phase == "ringing" ? "Timer" : "Voice assistant"; size: 24px; weight: Theme.medium; }
+    TonalIconButton { x: 932px; y: 20px; width: 56px; height: 56px; icon: AppIcons.close; accessible-label: "Close"; clicked => { Voice.tapped(); } }
+
+    // What you said, once it is understood.
+    if Voice.phase != "listening" && Voice.heard != "": Label {
+        x: 112px; y: 96px; width: 800px; horizontal-alignment: center;
+        text: "“" + Voice.heard + "”"; size: 20px; color: MaterialPalette.on_surface_variant;
+    }
+
+    Rectangle {
+        x: 424px; y: 152px; width: 176px; height: 176px;
+        border-radius: 88px;
+        background: MaterialPalette.primary_container;
+        if Voice.phase == "thinking": CircularProgressIndicator { width: 136px; height: 136px; indeterminate: true; }
+        Rectangle {
+            width: 100px; height: 100px;
+            border-radius: 50px;
+            background: MaterialPalette.primary;
+            accessible-role: button;
+            accessible-label: "Stop";
+            accessible-action-default => { Voice.tapped(); }
+            StateLayerArea { width: 100%; height: 100%; border_radius: 50px; color: MaterialPalette.on_primary; clicked => { Voice.tapped(); } }
+            Icon { width: 40px; source: Voice.phase == "ringing" ? AppIcons.alarm : Voice.phase == "speaking" ? AppIcons.volume-up : AppIcons.mic; colorize: MaterialPalette.on_primary; }
+        }
+    }
+
+    if !root.has-reply: Label {
+        x: 112px; y: 348px; width: 800px; height: 56px; horizontal-alignment: center; vertical-alignment: center;
+        text: Voice.phase == "thinking" ? "Thinking…" : "Listening…"; size: 42px; weight: Theme.medium;
+    }
+    if Voice.phase == "listening": Label {
+        x: 112px; y: 411px; width: 800px; horizontal-alignment: center;
+        text: "Ask about your home, media or your day"; size: 22px; color: MaterialPalette.on_surface_variant;
+    }
+    // Long replies get smaller letters so that more of them fit.
+    if root.has-reply: Label {
+        x: 112px; y: 344px; width: 800px; height: 132px; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+        text: Voice.reply; weight: Theme.medium;
+        size: Voice.reply.character-count <= 30 ? 42px : Voice.reply.character-count <= 130 ? 28px : 20px;
+    }
+
+    Rectangle {
+        x: 248px; y: 491px; width: 528px; height: 56px;
+        border-radius: 28px;
+        background: MaterialPalette.surface_container_high;
+        Label {
+            width: parent.width - 48px; horizontal-alignment: center; size: 18px;
+            text: Voice.phase == "listening" ? "Tap the microphone to stop listening" : Voice.phase == "ringing" ? "Tap to stop the timer" : "Tap to stop";
+        }
+    }
+}
+
+// A problem or hint, at the bottom of the screen. Tap to close.
+export component VoiceNote inherits Card {
+    clickable: true;
+    border-radius: Theme.corner-xl;
+    background: MaterialPalette.inverse_surface;
+    foreground: MaterialPalette.inverse_on_surface;
+    clicked => { Voice.note = ""; }
+    Icon { x: 28px; width: 28px; source: AppIcons.mic; colorize: MaterialPalette.inverse_on_surface; }
+    Label { x: 76px; width: root.width - 140px; height: root.height; vertical-alignment: center; wrap: word-wrap; text: Voice.note; size: 18px; color: MaterialPalette.inverse_on_surface; }
+    Icon { x: root.width - 52px; width: 24px; source: AppIcons.close; colorize: MaterialPalette.inverse_on_surface; }
+}

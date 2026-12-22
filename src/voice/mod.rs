@@ -1,0 +1,976 @@
+//! Makes this display a voice satellite. Home Assistant sees an ESPHome device with a
+//! microphone, a speaker and wake words, and runs the speech recognition and the replies.
+//! Follows https://github.com/OHF-Voice/linux-voice-assistant.
+mod api;
+mod audio;
+mod proto;
+mod wake;
+
+use crate::{Backend, MainWindow, Voice};
+use api::{Connection, kind};
+use audio::{Block, Microphone, Speaker};
+use mdns_sd::{ServiceDaemon, ServiceInfo};
+use proto::{Message, Writer};
+use serde::{Deserialize, Serialize};
+use slint::ComponentHandle;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+pub use audio::devices as sound_devices;
+pub use wake::{WAKE_WORDS, find as find_wake_word};
+
+pub(crate) const WAKE_SOUND: &[u8] = include_bytes!("../../assets/voice/sounds/wake_word_triggered.flac");
+pub(crate) const TAP_SOUND: &[u8] = include_bytes!("../../assets/voice/sounds/start_listening_button.flac");
+pub(crate) const TIMER_SOUND: &[u8] = include_bytes!("../../assets/voice/sounds/timer_finished.flac");
+
+const MEDIA_PLAYER_KEY: u32 = 1;
+const TICK: Duration = Duration::from_millis(50);
+/// Let the end of a reply fade before listening again.
+const FOLLOW_UP_DELAY: Duration = Duration::from_millis(500);
+/// Home Assistant ends a request well before this; it only guards against a lost answer.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+const MICROPHONE_RETRY: Duration = Duration::from_secs(10);
+const STOP_LIMIT: Duration = Duration::from_secs(3);
+const NOTE_TIME: Duration = Duration::from_secs(12);
+const RINGS: usize = 20;
+const MAX_SOUND_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceSettings {
+    pub enabled: bool,
+    /// The name of the device in Home Assistant.
+    pub name: String,
+    pub microphone_muted: bool,
+    /// An id from `WAKE_WORDS`, or empty to start by tapping only.
+    pub wake_word: String,
+    /// Part of the device's name; empty for the default.
+    pub microphone: String,
+    pub speaker: String,
+    pub volume: f32,
+    pub port: u16,
+    /// Lets Home Assistant find this display by itself.
+    pub discoverable: bool,
+    /// Identifies this display to Home Assistant. Made up once, then kept.
+    pub mac: String,
+    /// The encryption key that Home Assistant asks for.
+    pub key: String,
+}
+
+impl Default for VoiceSettings {
+    fn default() -> Self {
+        let id = uuid::Uuid::new_v4();
+        let id = id.as_bytes();
+        Self {
+            enabled: true,
+            name: "Rosebush".into(),
+            microphone_muted: false,
+            wake_word: "okay_nabu".into(),
+            microphone: String::new(),
+            speaker: String::new(),
+            volume: 0.7,
+            port: 6053,
+            discoverable: true,
+            // The 2 marks an address that no manufacturer has assigned.
+            mac: format!("02:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}", id[0], id[1], id[2], id[3], id[4]),
+            key: api::new_key(),
+        }
+    }
+}
+
+impl VoiceSettings {
+    pub fn node_name(&self) -> String {
+        format!("rosebush-{}", self.mac.replace(':', "").to_lowercase().split_off(6))
+    }
+}
+
+pub enum Event {
+    Connected(Connection),
+    Disconnected(usize),
+    /// Connection, message number and content.
+    Message(usize, u16, Vec<u8>),
+    Sound(Block),
+    MicrophoneLost(String),
+    /// A download for the numbered playback has ended.
+    Downloaded(u64, Result<Vec<u8>, String>),
+    MusicDownloaded(u64, Result<Vec<u8>, String>),
+    /// The talk button: starts listening, or stops whatever is going on.
+    Tapped,
+    Settings(VoiceSettings),
+    /// The address that this display uses for Home Assistant.
+    HomeAssistant(String),
+    Stop,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    Idle,
+    /// The sound before listening plays.
+    Starting,
+    Listening,
+    Thinking,
+    /// The reply or an announcement plays, or is still downloading.
+    Speaking,
+    /// A short pause before listening for the answer to a question.
+    FollowUp(Instant),
+    Ringing,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+#[repr(u64)]
+enum MediaState {
+    Idle = 1,
+    Playing = 2,
+    Paused = 3,
+    Announcing = 4,
+}
+
+/// The running voice thread. Dropping this closes the microphone and all connections.
+pub struct Satellite {
+    events: Sender<Event>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Satellite {
+    fn drop(&mut self) {
+        let _ = self.events.send(Event::Stop);
+        // A sound driver may hang; that must not keep the app from closing.
+        let patience = Instant::now() + STOP_LIMIT;
+        while self.thread.as_ref().is_some_and(|thread| !thread.is_finished()) {
+            if Instant::now() > patience {
+                return log::error!("The voice satellite did not stop in time");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Satellite {
+    pub fn start(window: slint::Weak<MainWindow>, settings: VoiceSettings, home_assistant: String, folder: PathBuf) -> Result<Self, String> {
+        let (sender, receiver) = mpsc::channel();
+        let server = api::start(&settings, sender.clone())?;
+        let discovery = if settings.discoverable {
+            announce(&settings).map_err(|error| log::warn!("Home Assistant will not find this display by itself: {error}")).ok()
+        } else {
+            None
+        };
+        log::info!("Voice satellite {} is ready on port {}", settings.node_name(), settings.port);
+        let events = sender.clone();
+        let thread = thread::spawn(move || {
+            Engine::new(window, settings, home_assistant, folder, events).run(&receiver);
+            drop(server);
+            if let Some(discovery) = discovery {
+                let _ = discovery.shutdown();
+            }
+        });
+        Ok(Self { events: sender, thread: Some(thread) })
+    }
+
+    pub fn tap(&self) {
+        let _ = self.events.send(Event::Tapped);
+    }
+
+    pub fn change_home_assistant(&self, address: String) {
+        let _ = self.events.send(Event::HomeAssistant(address));
+    }
+
+    pub fn change_settings(&self, settings: VoiceSettings) {
+        let _ = self.events.send(Event::Settings(settings));
+    }
+}
+
+fn announce(settings: &VoiceSettings) -> Result<ServiceDaemon, mdns_sd::Error> {
+    let name = settings.node_name();
+    let properties = [
+        ("version", api::ESPHOME_VERSION),
+        ("mac", &settings.mac.replace(':', "").to_lowercase()),
+        ("friendly_name", &settings.name),
+        ("platform", "HOST"),
+        ("board", "host"),
+        ("network", "ethernet"),
+        ("api_encryption", api::NOISE),
+    ];
+    let service = ServiceInfo::new("_esphomelib._tcp.local.", &name, &format!("{name}.local."), "", settings.port, &properties[..])?.enable_addr_auto();
+    let daemon = ServiceDaemon::new()?;
+    daemon.register(service)?;
+    Ok(daemon)
+}
+
+struct Engine {
+    window: slint::Weak<MainWindow>,
+    settings: VoiceSettings,
+    home_assistant: String,
+    folder: PathBuf,
+    events: Sender<Event>,
+    connections: Vec<Connection>,
+    /// The connection that asked for voice, newest last.
+    subscribers: Vec<usize>,
+    microphone: Option<Microphone>,
+    microphone_retry: Option<Instant>,
+    /// Why the microphone last failed to open.
+    microphone_error: String,
+    /// Blocks of pure silence since the microphone opened; `None` once it heard anything.
+    silent_blocks: Option<usize>,
+    listener: Option<wake::Listener>,
+    speaker: Option<Speaker>,
+    phase: Phase,
+    since: Instant,
+    phrase: &'static str,
+    /// Sound collected for the next message to Home Assistant.
+    outgoing: Vec<u8>,
+    /// Numbers playbacks, so that a late download of a stopped one is ignored.
+    playback: u64,
+    downloading: usize,
+    music_playback: u64,
+    reply_started: bool,
+    announcing: bool,
+    playback_failed: bool,
+    /// A run is open in Home Assistant.
+    run_open: bool,
+    /// A stopped run still sends events until it ends.
+    ignore_run: bool,
+    continue_conversation: bool,
+    media_state: MediaState,
+    media_playing: bool,
+    muted: bool,
+    heard: String,
+    reply: String,
+    note: String,
+    note_since: Instant,
+}
+
+impl Engine {
+    fn new(window: slint::Weak<MainWindow>, settings: VoiceSettings, home_assistant: String, folder: PathBuf, events: Sender<Event>) -> Self {
+        Self {
+            window,
+            settings,
+            home_assistant,
+            folder,
+            events,
+            connections: Vec::new(),
+            subscribers: Vec::new(),
+            microphone: None,
+            microphone_retry: None,
+            microphone_error: String::new(),
+            silent_blocks: None,
+            listener: None,
+            speaker: None,
+            phase: Phase::Idle,
+            since: Instant::now(),
+            phrase: "",
+            outgoing: Vec::new(),
+            playback: 0,
+            downloading: 0,
+            music_playback: 0,
+            reply_started: false,
+            announcing: false,
+            playback_failed: false,
+            run_open: false,
+            ignore_run: false,
+            continue_conversation: false,
+            media_state: MediaState::Idle,
+            media_playing: false,
+            muted: false,
+            heard: String::new(),
+            reply: String::new(),
+            note: String::new(),
+            note_since: Instant::now(),
+        }
+    }
+
+    fn run(mut self, receiver: &Receiver<Event>) {
+        self.show();
+        loop {
+            match receiver.recv_timeout(TICK) {
+                Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(event) => self.handle(event),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            self.advance();
+        }
+        self.phase = Phase::Idle;
+        self.subscribers.clear();
+        self.note.clear();
+        self.show();
+        for connection in &self.connections {
+            connection.send(kind::DISCONNECT_REQUEST, Writer::new());
+            connection.close();
+        }
+    }
+
+    fn handle(&mut self, event: Event) {
+        match event {
+            Event::Connected(connection) => self.connections.push(connection),
+            Event::Disconnected(id) => {
+                self.connections.retain(|connection| connection.id != id);
+                let was_active = self.subscribers.last() == Some(&id);
+                self.subscribers.retain(|subscriber| *subscriber != id);
+                if was_active {
+                    log::info!("Home Assistant left the voice satellite");
+                    self.run_open = false;
+                    self.ignore_run = false;
+                    if !matches!(self.phase, Phase::Idle | Phase::Ringing) {
+                        self.go_idle();
+                    }
+                    self.update_microphone();
+                    self.show();
+                }
+            }
+            Event::Message(id, kind, data) => {
+                if let (Some(connection), Some(message)) = (self.connections.iter().find(|connection| connection.id == id).cloned(), Message::parse(&data)) {
+                    self.message(&connection, kind, &message);
+                }
+            }
+            Event::Sound(block) => self.sound(&block),
+            Event::MicrophoneLost(error) => {
+                log::error!("The microphone stopped: {error}");
+                self.microphone = None;
+                self.microphone_retry = Some(Instant::now() + MICROPHONE_RETRY);
+                self.set_note(error);
+            }
+            Event::Downloaded(playback, sound) if playback == self.playback && self.downloading > 0 => {
+                self.downloading -= 1;
+                if let Err(error) = sound.and_then(|sound| self.speaker()?.say(sound)) {
+                    log::error!("{error}");
+                    self.set_note(error);
+                    self.playback_failed = true;
+                }
+            }
+            Event::MusicDownloaded(playback, sound) if playback == self.music_playback => {
+                match sound.and_then(|sound| self.speaker()?.play_music(sound)) {
+                    Ok(()) => self.media_playing = true,
+                    Err(error) => log::error!("{error}"),
+                }
+                self.update_media();
+            }
+            Event::Downloaded(..) | Event::MusicDownloaded(..) => {}
+            Event::Tapped => self.tapped(),
+            Event::Settings(settings) => self.change_settings(settings),
+            Event::HomeAssistant(address) => self.home_assistant = address,
+            Event::Stop => {}
+        }
+    }
+
+    /// Moves on when a sound has ended or an answer is overdue.
+    fn advance(&mut self) {
+        let speaking = self.downloading > 0 || self.speaker.as_ref().is_some_and(Speaker::is_speaking);
+        match self.phase {
+            Phase::Starting if !speaking => self.listen(),
+            Phase::Speaking if !speaking => self.finish_speaking(),
+            Phase::Ringing if !speaking => self.go_idle(),
+            Phase::FollowUp(at) if Instant::now() >= at => self.listen(),
+            Phase::Listening | Phase::Thinking if self.since.elapsed() > ANSWER_LIMIT => {
+                log::error!("Home Assistant did not answer in time");
+                self.abort_run();
+                self.go_idle();
+            }
+            _ => {}
+        }
+        if !self.note.is_empty() && self.note_since.elapsed() > NOTE_TIME {
+            self.set_note(String::new());
+        }
+        if self.media_playing && self.speaker.as_ref().is_none_or(|speaker| speaker.music().empty()) {
+            self.media_playing = false;
+            self.update_media();
+        }
+        if self.microphone_retry.is_some_and(|at| Instant::now() >= at) {
+            self.microphone_retry = None;
+            self.update_microphone();
+        }
+    }
+
+    // Conversation
+
+    fn set_phase(&mut self, phase: Phase) {
+        log::debug!("Voice: {phase:?}");
+        self.phase = phase;
+        self.since = Instant::now();
+        if let Some(speaker) = &mut self.speaker {
+            speaker.duck(phase != Phase::Idle);
+        }
+        self.show();
+        self.update_media();
+    }
+
+    fn tapped(&mut self) {
+        match self.phase {
+            Phase::Idle => self.begin(""),
+            Phase::Listening | Phase::Thinking => {
+                self.abort_run();
+                self.go_idle();
+            }
+            Phase::Speaking => {
+                // Cut the reply short, but still tell Home Assistant that it is over.
+                self.stop_sound();
+                self.continue_conversation = false;
+                self.finish_speaking();
+            }
+            Phase::Starting | Phase::FollowUp(_) | Phase::Ringing => {
+                self.stop_sound();
+                self.go_idle();
+            }
+        }
+    }
+
+    fn begin(&mut self, phrase: &'static str) {
+        if self.subscribers.is_empty() {
+            return self.set_note("Add this display to Home Assistant first. See Settings, Voice.".into());
+        }
+        if self.settings.microphone_muted {
+            return self.set_note("The microphone is muted. See Settings, Voice.".into());
+        }
+        self.heard.clear();
+        self.reply.clear();
+        self.note.clear();
+        self.continue_conversation = false;
+        self.phrase = phrase;
+        self.play_bundled(if phrase.is_empty() { TAP_SOUND } else { WAKE_SOUND });
+        self.set_phase(Phase::Starting);
+        // Open it now, so that it is ready when the sound ends.
+        self.microphone_retry = None;
+        self.update_microphone();
+        if self.microphone.is_none() {
+            self.stop_sound();
+            self.go_idle();
+        }
+    }
+
+    fn listen(&mut self) {
+        let Some(connection) = self.subscriber() else { return self.go_idle() };
+        self.outgoing.clear();
+        self.run_open = true;
+        self.reply_started = false;
+        self.heard.clear();
+        // Without a volume here Home Assistant multiplies the sound by zero.
+        let sound = Writer::new().float(3, 1.);
+        connection.send(kind::VOICE_REQUEST, Writer::new().bool(1, true).message(4, sound).string(5, self.phrase));
+        self.set_phase(Phase::Listening);
+        self.update_microphone();
+    }
+
+    fn abort_run(&mut self) {
+        if self.run_open {
+            self.run_open = false;
+            self.ignore_run = true;
+            if let Some(connection) = self.subscriber() {
+                connection.send(kind::VOICE_REQUEST, Writer::new());
+            }
+        }
+    }
+
+    fn go_idle(&mut self) {
+        self.stop_sound();
+        self.announcing = false;
+        self.reply_started = false;
+        self.continue_conversation = false;
+        if let Some(listener) = &mut self.listener {
+            listener.reset();
+        }
+        self.set_phase(Phase::Idle);
+        self.update_microphone();
+    }
+
+    fn finish_speaking(&mut self) {
+        if let Some(connection) = self.subscriber() {
+            connection.send(kind::ANNOUNCE_FINISHED, Writer::new().bool(1, !self.playback_failed));
+        }
+        self.announcing = false;
+        self.reply_started = false;
+        if self.continue_conversation && !self.settings.microphone_muted {
+            self.continue_conversation = false;
+            self.set_phase(Phase::FollowUp(Instant::now() + FOLLOW_UP_DELAY));
+        } else {
+            self.go_idle();
+        }
+    }
+
+    fn sound(&mut self, block: &Block) {
+        if self.microphone.is_none() {
+            return;
+        }
+        // A denied microphone delivers perfect silence instead of an error.
+        if let Some(silent) = &mut self.silent_blocks {
+            if block.iter().any(|sample| *sample != 0) {
+                self.silent_blocks = None;
+            } else {
+                *silent += 1;
+                if *silent == 300 {
+                    log::warn!("The microphone is silent. Check that this app may use it.");
+                    self.set_note("The microphone is silent. Check that Rosebush may use it.".into());
+                }
+            }
+        }
+        match self.phase {
+            Phase::Listening => {
+                self.outgoing.extend(block.iter().flat_map(|sample| sample.to_le_bytes()));
+                if self.outgoing.len() >= 1024 {
+                    let sound = std::mem::take(&mut self.outgoing);
+                    if let Some(connection) = self.subscriber() {
+                        connection.send(kind::VOICE_AUDIO, Writer::new().bytes(1, &sound));
+                    }
+                }
+            }
+            Phase::Idle => {
+                if let Some(listener) = &mut self.listener
+                    && listener.hears(block)
+                {
+                    let phrase = listener.word.phrase;
+                    listener.reset();
+                    log::info!("Heard the wake word");
+                    self.begin(phrase);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Messages from Home Assistant
+
+    fn subscriber(&self) -> Option<Connection> {
+        let id = self.subscribers.last()?;
+        self.connections.iter().find(|connection| connection.id == *id).cloned()
+    }
+
+    fn message(&mut self, connection: &Connection, number: u16, message: &Message) {
+        match number {
+            kind::HELLO_REQUEST => {
+                let hello = Writer::new().uint(1, 1).uint(2, 10).string(3, "Rosebush").string(4, &self.settings.node_name());
+                connection.send(kind::HELLO_RESPONSE, hello);
+            }
+            kind::DEVICE_INFO_REQUEST => connection.send(kind::DEVICE_INFO_RESPONSE, self.device_info()),
+            kind::LIST_ENTITIES_REQUEST => {
+                connection.send(kind::LIST_MEDIA_PLAYER, media_player());
+                connection.send(kind::LIST_ENTITIES_DONE, Writer::new());
+            }
+            kind::SUBSCRIBE_STATES => connection.send(kind::MEDIA_PLAYER_STATE, self.media_message()),
+            kind::MEDIA_PLAYER_COMMAND => self.media_command(message),
+            kind::SUBSCRIBE_VOICE => {
+                self.subscribers.retain(|subscriber| *subscriber != connection.id);
+                if message.bool(1) {
+                    log::info!("Home Assistant uses this display as a voice satellite");
+                    self.subscribers.push(connection.id);
+                    self.note.clear();
+                }
+                self.update_microphone();
+                self.show();
+            }
+            kind::VOICE_RESPONSE if message.bool(2) => {
+                log::error!("Home Assistant could not start listening");
+                self.run_open = false;
+                self.go_idle();
+                self.set_note("Home Assistant could not start listening.".into());
+            }
+            kind::VOICE_EVENT => {
+                let data: Vec<_> = message.all(2).filter_map(Message::parse).map(|pair| (pair.string(1), pair.string(2))).collect();
+                self.run_event(message.uint(1), &data);
+            }
+            kind::VOICE_TIMER if message.uint(1) == 3 => self.ring(&message.string(3)),
+            kind::ANNOUNCE_REQUEST => {
+                let (sound, text, before) = (message.string(1), message.string(2), message.string(3));
+                self.speak(&[before, sound], text);
+                self.announcing = true;
+                self.continue_conversation = message.bool(4);
+                self.phrase = "";
+                self.update_media();
+            }
+            kind::CONFIGURATION_REQUEST => connection.send(kind::CONFIGURATION_RESPONSE, self.configuration()),
+            kind::SET_CONFIGURATION => {
+                let wanted = message.all(1).find_map(|id| wake::find(&String::from_utf8_lossy(id)));
+                let mut settings = self.settings.clone();
+                settings.wake_word = wanted.map_or("", |word| word.id).into();
+                self.change_settings(settings);
+                self.save_settings();
+            }
+            _ => {}
+        }
+    }
+
+    /// An event of the run that `listen` started. The numbers are ESPHome's `VoiceAssistantEvent`.
+    fn run_event(&mut self, event: u64, data: &[(String, String)]) {
+        let get = |name: &str| data.iter().find(|(key, _)| key == name).map(|(_, value)| value.trim().to_owned()).unwrap_or_default();
+        const ERROR: u64 = 0;
+        const RUN_START: u64 = 1;
+        const RUN_END: u64 = 2;
+        if self.ignore_run && event != RUN_START {
+            if event == RUN_END {
+                self.ignore_run = false;
+            }
+            return;
+        }
+        match event {
+            RUN_START => self.ignore_run = false,
+            // The end of speech.
+            12 if self.phase == Phase::Listening => self.set_phase(Phase::Thinking),
+            // The end of speech recognition.
+            4 => {
+                self.heard = get("text");
+                if self.phase == Phase::Listening { self.set_phase(Phase::Thinking) } else { self.show() }
+            }
+            // The end of understanding.
+            6 => self.continue_conversation = get("continue_conversation") == "1",
+            // The start and end of speech synthesis.
+            7 => {
+                self.reply = get("text");
+                self.show();
+            }
+            8 if !self.reply_started => {
+                let text = std::mem::take(&mut self.reply);
+                self.speak(&[get("url")], text);
+                self.reply_started = true;
+            }
+            ERROR => {
+                let (code, message) = (get("code"), get("message"));
+                log::warn!("Home Assistant could not answer: {code} {message}");
+                // Another satellite heard the same wake word and answers instead.
+                if code != "duplicate_wake_up_detected" {
+                    self.set_note(if code == "stt-no-text-recognized" { "Sorry, I did not hear that.".into() } else { message });
+                }
+            }
+            RUN_END => {
+                self.run_open = false;
+                if matches!(self.phase, Phase::Listening | Phase::Thinking) {
+                    // There is no spoken reply.
+                    self.finish_speaking();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn device_info(&self) -> Writer {
+        // Voice assistant, sound over this connection, timers, announcements and asking questions.
+        const FEATURES: u64 = 1 | 1 << 2 | 1 << 3 | 1 << 4 | 1 << 5;
+        Writer::new()
+            .string(2, &self.settings.node_name())
+            .string(3, &self.settings.mac)
+            .string(4, api::ESPHOME_VERSION)
+            .string(6, "Smart display")
+            .string(8, "rosebush.display")
+            .string(9, env!("CARGO_PKG_VERSION"))
+            .string(12, "Rosebush")
+            .string(13, &self.settings.name)
+            .uint(17, FEATURES)
+            .bool(19, true)
+    }
+
+    fn configuration(&self) -> Writer {
+        let mut message = Writer::new();
+        for word in &WAKE_WORDS {
+            message = message.message(1, Writer::new().string(1, word.id).string(2, word.phrase).string(3, "en"));
+        }
+        if let Some(word) = wake::find(&self.settings.wake_word) {
+            message = message.string(2, word.id);
+        }
+        message.uint(3, 1)
+    }
+
+    // Sound
+
+    fn speaker(&mut self) -> Result<&mut Speaker, String> {
+        if self.speaker.is_none() {
+            let volume = if self.muted { 0. } else { self.settings.volume };
+            // macOS can lock up when a speaker opens while a microphone on the same device runs.
+            let was_listening = self.microphone.take().is_some();
+            let speaker = Speaker::open(&self.settings.speaker, volume);
+            if was_listening {
+                self.open_microphone(false);
+            }
+            self.speaker = Some(speaker?);
+        }
+        Ok(self.speaker.as_mut().expect("the speaker was just opened"))
+    }
+
+    fn play_bundled(&mut self, sound: &[u8]) {
+        self.stop_sound();
+        if let Err(error) = self.speaker().and_then(|speaker| speaker.say(sound.to_vec())) {
+            log::error!("{error}");
+        }
+    }
+
+    fn stop_sound(&mut self) {
+        self.playback += 1;
+        self.downloading = 0;
+        if let Some(speaker) = &self.speaker {
+            speaker.stop_speaking();
+        }
+    }
+
+    /// Plays these addresses one after another and shows the text meanwhile.
+    fn speak(&mut self, addresses: &[String], text: String) {
+        self.abort_run_for_announcement();
+        self.stop_sound();
+        self.playback_failed = false;
+        self.reply = text;
+        let addresses: Vec<_> = addresses.iter().filter(|address| !address.is_empty()).cloned().collect();
+        self.downloading = addresses.len();
+        let (events, playback, home_assistant) = (self.events.clone(), self.playback, self.home_assistant.clone());
+        thread::spawn(move || {
+            for address in addresses {
+                let _ = events.send(Event::Downloaded(playback, download(&address, &home_assistant)));
+            }
+        });
+        self.set_phase(Phase::Speaking);
+    }
+
+    fn abort_run_for_announcement(&mut self) {
+        if self.phase == Phase::Listening {
+            self.abort_run();
+        }
+    }
+
+    fn ring(&mut self, name: &str) {
+        log::info!("A timer has finished");
+        self.abort_run();
+        self.stop_sound();
+        self.heard.clear();
+        self.reply = if name.is_empty() { "Your timer is done".into() } else { format!("Your {name} timer is done") };
+        if let Err(error) = self.speaker().and_then(|speaker| speaker.say_repeatedly(TIMER_SOUND.to_vec(), RINGS)) {
+            log::error!("{error}");
+        }
+        self.set_phase(Phase::Ringing);
+    }
+
+    /// The microphone is open only while something needs it.
+    fn update_microphone(&mut self) {
+        let conversation = matches!(self.phase, Phase::Starting | Phase::Listening | Phase::Thinking | Phase::Speaking | Phase::FollowUp(_));
+        let word = wake::find(&self.settings.wake_word).filter(|_| !self.subscribers.is_empty() && !self.settings.microphone_muted);
+        if word.map(|word| word.id) != self.listener.as_ref().map(|listener| listener.word.id) {
+            self.listener = word.and_then(|word| wake::Listener::new(word, &self.folder).map_err(|error| log::error!("{error}")).ok());
+        }
+        let wanted = !self.subscribers.is_empty() && !self.settings.microphone_muted && (conversation || self.listener.is_some());
+        if !wanted {
+            if self.microphone.take().is_some() {
+                log::info!("Microphone off");
+            }
+        } else if self.microphone.is_none() && self.microphone_retry.is_none() {
+            // The speaker goes first, see `speaker`. If it fails, the next sound reports that.
+            let _ = self.speaker();
+            self.open_microphone(conversation);
+            if self.microphone.is_some() {
+                log::info!("Microphone on");
+            }
+        }
+    }
+
+    fn open_microphone(&mut self, conversation: bool) {
+        match Microphone::open(&self.settings.microphone, self.events.clone()) {
+            Ok(microphone) => {
+                self.silent_blocks = Some(0);
+                self.microphone_error.clear();
+                self.microphone = Some(microphone);
+            }
+            Err(error) => {
+                self.microphone_retry = Some(Instant::now() + MICROPHONE_RETRY);
+                // Say it once, not on every retry.
+                if self.microphone_error != error || conversation {
+                    log::error!("{error}");
+                    self.microphone_error.clone_from(&error);
+                    self.set_note(error);
+                }
+            }
+        }
+    }
+
+    // Media player
+
+    fn media_command(&mut self, message: &Message) {
+        if message.uint(1) != u64::from(MEDIA_PLAYER_KEY) {
+            return;
+        }
+        if message.bool(6) {
+            let address = message.string(7);
+            if message.bool(8) && message.bool(9) {
+                self.speak(&[address], String::new());
+                self.announcing = true;
+            } else {
+                self.music_playback += 1;
+                let (events, playback, home_assistant) = (self.events.clone(), self.music_playback, self.home_assistant.clone());
+                thread::spawn(move || events.send(Event::MusicDownloaded(playback, download(&address, &home_assistant))));
+            }
+        }
+        if message.bool(4) {
+            self.settings.volume = message.float(5).clamp(0., 1.);
+            self.muted = false;
+            self.apply_volume();
+            self.save_settings();
+        }
+        if message.bool(2) {
+            match (message.uint(3), &self.speaker) {
+                (0, Some(speaker)) => speaker.music().play(),
+                (1, Some(speaker)) => speaker.music().pause(),
+                (2, _) => {
+                    self.music_playback += 1;
+                    if let Some(speaker) = &self.speaker {
+                        speaker.music().stop();
+                    }
+                }
+                (command @ (3 | 4), _) => {
+                    self.muted = command == 3;
+                    self.apply_volume();
+                }
+                _ => {}
+            }
+        }
+        self.media_state = MediaState::Idle;
+        self.update_media();
+        // Answer even if nothing changed, or Home Assistant keeps its own guess.
+        self.broadcast_media();
+    }
+
+    fn apply_volume(&mut self) {
+        let volume = if self.muted { 0. } else { self.settings.volume };
+        if let Some(speaker) = &mut self.speaker {
+            speaker.set_volume(volume);
+        }
+    }
+
+    fn update_media(&mut self) {
+        let paused = self.speaker.as_ref().is_some_and(|speaker| speaker.music().is_paused());
+        let state = match self.phase {
+            Phase::Speaking if self.announcing => MediaState::Announcing,
+            _ if self.media_playing && paused => MediaState::Paused,
+            _ if self.media_playing => MediaState::Playing,
+            _ => MediaState::Idle,
+        };
+        if state != self.media_state {
+            self.media_state = state;
+            self.broadcast_media();
+        }
+    }
+
+    fn broadcast_media(&self) {
+        for connection in &self.connections {
+            connection.send(kind::MEDIA_PLAYER_STATE, self.media_message());
+        }
+    }
+
+    fn media_message(&self) -> Writer {
+        Writer::new().fixed32(1, MEDIA_PLAYER_KEY).uint(2, self.media_state as u64).float(3, self.settings.volume).bool(4, self.muted)
+    }
+
+    // Settings and screen
+
+    fn change_settings(&mut self, settings: VoiceSettings) {
+        let old = std::mem::replace(&mut self.settings, settings);
+        if old.speaker != self.settings.speaker {
+            self.speaker = None;
+            // Reopens after the speaker, see `speaker`.
+            self.microphone = None;
+        }
+        if old.microphone != self.settings.microphone {
+            self.microphone = None;
+        }
+        self.microphone_retry = None;
+        self.apply_volume();
+        if self.settings.microphone_muted && !matches!(self.phase, Phase::Idle | Phase::Ringing | Phase::Speaking) {
+            self.abort_run();
+            self.go_idle();
+        }
+        self.update_microphone();
+        self.note.clear();
+        self.show();
+    }
+
+    fn save_settings(&self) {
+        let (wake_word, volume) = (self.settings.wake_word.clone(), self.settings.volume);
+        let _ = self.window.upgrade_in_event_loop(move |ui| ui.global::<Backend>().invoke_voice_changed(wake_word.into(), volume));
+    }
+
+    fn set_note(&mut self, note: String) {
+        self.note = note;
+        self.note_since = Instant::now();
+        self.show();
+    }
+
+    fn show(&self) {
+        let phase = match self.phase {
+            Phase::Idle => "",
+            Phase::Starting | Phase::Listening | Phase::FollowUp(_) => "listening",
+            Phase::Thinking => "thinking",
+            Phase::Speaking => "speaking",
+            Phase::Ringing => "ringing",
+        };
+        let (heard, reply, note) = (self.heard.clone(), self.reply.clone(), self.note.clone());
+        let connected = !self.subscribers.is_empty();
+        let _ = self.window.upgrade_in_event_loop(move |ui| {
+            let voice = ui.global::<Voice>();
+            voice.set_phase(phase.into());
+            voice.set_heard(heard.into());
+            voice.set_reply(reply.into());
+            voice.set_note(note.into());
+            voice.set_connected(connected);
+        });
+    }
+}
+
+fn media_player() -> Writer {
+    // Pause, set volume, mute, play media, stop, play and announce.
+    const FEATURES: u64 = 1 | 1 << 2 | 1 << 3 | 1 << 9 | 1 << 12 | 1 << 14 | 1 << 20;
+    // Home Assistant converts replies and announcements to these formats.
+    let format = |purpose| Writer::new().string(1, "flac").uint(2, 48_000).uint(3, 1).uint(4, purpose).uint(5, 2);
+    Writer::new()
+        .string(1, "media_player")
+        .fixed32(2, MEDIA_PLAYER_KEY)
+        .string(3, "Media player")
+        .bool(8, true)
+        .message(9, format(0))
+        .message(9, format(1))
+        .uint(11, FEATURES)
+}
+
+/// Where to try to fetch a sound, best first. Home Assistant may name an address that only it can
+/// reach, for example inside a container, so its own sounds come from the address that works here.
+fn sources(address: &str, home_assistant: &str) -> Vec<String> {
+    let path = reqwest::Url::parse(address).ok().map(|url| match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_owned(),
+    });
+    let own = path.filter(|path| !home_assistant.is_empty() && ["/api/", "/local/", "/media/"].iter().any(|start| path.starts_with(start)));
+    let mut sources: Vec<_> = own.map(|path| format!("{home_assistant}{path}")).into_iter().collect();
+    if sources.first().is_none_or(|source| source != address) {
+        sources.push(address.to_owned());
+    }
+    sources
+}
+
+fn download(address: &str, home_assistant: &str) -> Result<Vec<u8>, String> {
+    let mut result = Err(String::new());
+    for source in sources(address, home_assistant) {
+        result = fetch(&source);
+        if result.is_ok() {
+            break;
+        }
+    }
+    result
+}
+
+fn fetch(address: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    if !(address.starts_with("http://") || address.starts_with("https://")) {
+        return Err("Home Assistant sent an address that cannot be played".into());
+    }
+    let client = reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(120)).build();
+    let response = client.and_then(|client| client.get(address).send()).and_then(reqwest::blocking::Response::error_for_status);
+    let response = response.map_err(|error| format!("Could not fetch the sound: {}", crate::home_assistant::describe(error)))?;
+    let mut sound = Vec::new();
+    response.take(MAX_SOUND_BYTES + 1).read_to_end(&mut sound).map_err(|error| format!("Could not fetch the sound: {error}"))?;
+    if sound.len() as u64 > MAX_SOUND_BYTES {
+        return Err("This sound is too long to play".into());
+    }
+    Ok(sound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sources;
+
+    #[test]
+    fn home_assistant_sounds_come_from_the_address_that_works_here() {
+        let home = "http://10.0.0.2:8123";
+        assert_eq!(sources("http://172.30.0.5:8123/api/tts_proxy/a.flac?sig=1", home), ["http://10.0.0.2:8123/api/tts_proxy/a.flac?sig=1", "http://172.30.0.5:8123/api/tts_proxy/a.flac?sig=1"]);
+        assert_eq!(sources("http://10.0.0.2:8123/api/a.flac", home), ["http://10.0.0.2:8123/api/a.flac"]);
+        assert_eq!(sources("https://radio.example/stream.mp3", home), ["https://radio.example/stream.mp3"]);
+        assert_eq!(sources("http://172.30.0.5:8123/api/a.flac", ""), ["http://172.30.0.5:8123/api/a.flac"]);
+    }
+}

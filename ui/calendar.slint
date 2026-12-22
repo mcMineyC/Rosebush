@@ -1,0 +1,137 @@
+// The week at a glance: a date in a Material 3 Expressive shape, connected
+// buttons for the days, and the chosen day's events as one segmented list.
+import { MaterialPalette, Icon, StateLayerArea, MaterialAnimations } from "@material";
+import { Card, Label } from "tiles.slint";
+import { CalendarDay, CalendarEvent } from "state.slint";
+import { AppIcons } from "icons.slint";
+import { Theme } from "theme.slint";
+
+component DayButton inherits Rectangle {
+    in property <CalendarDay> day;
+    in property <bool> selected;
+    in property <bool> first;
+    in property <bool> last;
+    callback clicked;
+    property <color> foreground: root.selected ? MaterialPalette.on_primary : MaterialPalette.on_surface;
+    property <length> inner: root.selected ? Theme.corner-xl : 8px;
+
+    background: root.selected ? MaterialPalette.primary : MaterialPalette.surface_container_highest;
+    border-top-left-radius: root.first ? Theme.corner-xl : root.inner;
+    border-bottom-left-radius: root.first ? Theme.corner-xl : root.inner;
+    border-top-right-radius: root.last ? Theme.corner-xl : root.inner;
+    border-bottom-right-radius: root.last ? Theme.corner-xl : root.inner;
+    animate background { duration: MaterialAnimations.standard_accelerate_duration; }
+    animate inner { duration: MaterialAnimations.standard_decelerate_duration; easing: MaterialAnimations.standard_easing; }
+    accessible-role: button;
+    accessible-label: root.day.title + " " + root.day.number + ", " + root.day.events.length + " events";
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+
+    Label { y: 12px; text: root.day.weekday; size: 14px; weight: Theme.medium; color: root.foreground; }
+    Label { y: 32px; text: root.day.number; size: 24px; weight: Theme.medium; color: root.foreground; }
+    HorizontalLayout {
+        y: 68px; height: 6px;
+        width: self.preferred-width;
+        spacing: 4px;
+        for event[i] in root.day.events: Rectangle {
+            visible: i < 3;
+            width: i < 3 ? 6px : 0px;
+            border-radius: 3px;
+            background: root.selected ? MaterialPalette.on_primary : MaterialPalette.primary;
+        }
+    }
+    StateLayerArea { width: 100%; height: 100%; border_radius: Theme.corner-xl; color: root.foreground; clicked => { root.clicked(); } }
+}
+
+component EventRow inherits Rectangle {
+    in property <CalendarEvent> event;
+    in property <bool> first;
+    in property <bool> last;
+    // Each calendar keeps its own colour role.
+    property <int> role: mod(root.event.calendar, 4);
+    property <color> foreground: root.role == 0 ? MaterialPalette.on_primary_container
+        : root.role == 1 ? MaterialPalette.on_tertiary_container
+        : root.role == 2 ? MaterialPalette.on_secondary_container
+        : MaterialPalette.on_surface;
+    property <length> top: root.first ? 24px : 6px;
+    property <length> bottom: root.last ? 24px : 6px;
+
+    background: root.role == 0 ? MaterialPalette.primary_container
+        : root.role == 1 ? MaterialPalette.tertiary_container
+        : root.role == 2 ? MaterialPalette.secondary_container
+        : MaterialPalette.surface_container_highest;
+    opacity: root.event.over ? 55% : 100%;
+    border-top-left-radius: root.top;
+    border-top-right-radius: root.top;
+    border-bottom-left-radius: root.bottom;
+    border-bottom-right-radius: root.bottom;
+
+    Label { x: 20px; y: 10px; width: root.width - 40px; text: root.event.title; size: 18px; weight: Theme.medium; color: root.foreground; }
+    Label { x: 20px; y: 36px; width: root.width - 40px; text: root.event.detail; size: 15px; color: root.foreground; }
+}
+
+export component CalendarTile {
+    in property <[CalendarDay]> days;
+    property <int> chosen: 0;
+    property <CalendarDay> day: root.days[root.chosen];
+    property <length> hero: 256px;
+
+    // Go back to today once nobody is looking at another day any more.
+    Timer { interval: 60s; running: root.chosen != 0; triggered => { root.chosen = 0; } }
+
+    Card {
+        x: 0; y: 0; width: root.hero; height: 100%;
+        border-radius: Theme.corner-tile;
+        background: MaterialPalette.primary_container;
+        Label { x: 24px; y: 22px; width: parent.width - 48px; text: root.day.title; size: 28px; weight: Theme.medium; color: MaterialPalette.on_primary_container; }
+        Image {
+            y: 78px; width: 196px; height: 196px;
+            source: AppIcons.cookie;
+            colorize: MaterialPalette.primary;
+            // The shape has nine sides, so it looks the same after each ninth of a turn.
+            transform-rotation: root.chosen * 40deg;
+            animate transform-rotation { duration: MaterialAnimations.emphasized_duration; easing: MaterialAnimations.emphasized_easing; }
+        }
+        Label { y: 78px; height: 196px; vertical-alignment: center; text: root.day.number; size: 88px; weight: Theme.medium; color: MaterialPalette.on_primary; }
+        Label { x: 24px; y: parent.height - 92px; width: parent.width - 48px; text: root.day.month; size: 28px; weight: Theme.medium; color: MaterialPalette.on_primary_container; }
+        Label { x: 24px; y: parent.height - 52px; width: parent.width - 48px; size: 18px; color: MaterialPalette.on_primary_container;
+            text: root.day.events.length == 0 ? "No events" : root.day.events.length == 1 ? "1 event" : root.day.events.length + " events";
+        }
+    }
+
+    week := Rectangle {
+        x: root.hero + 8px; y: 0; width: root.width - self.x; height: 88px;
+        property <length> cell: (self.width + 4px) / max(1, root.days.length);
+        for day[i] in root.days: DayButton {
+            x: i * week.cell; width: week.cell - 4px; height: 100%;
+            day: day;
+            selected: i == root.chosen;
+            first: i == 0;
+            last: i == root.days.length - 1;
+            clicked => { root.chosen = i; list.content-y = 0; }
+        }
+    }
+
+    Rectangle {
+        x: week.x; y: 96px; width: week.width; height: root.height - 96px;
+        border-radius: 24px;
+        clip: true;
+        list := Flickable {
+            width: 100%; height: 100%;
+            content-width: self.width;
+            content-height: max(self.height, root.day.events.length * 72px - 4px);
+            for event[i] in root.day.events: EventRow {
+                x: 0; y: i * 72px; width: 100%; height: 68px;
+                event: event;
+                first: i == 0;
+                last: i == root.day.events.length - 1;
+            }
+        }
+        if root.day.events.length == 0: Rectangle {
+            background: MaterialPalette.surface_container_high;
+            border-radius: 24px;
+            Icon { y: 92px; width: 48px; source: AppIcons.today; colorize: MaterialPalette.on_surface_variant; }
+            Label { y: 156px; text: "Nothing planned"; size: 20px; weight: Theme.medium; color: MaterialPalette.on_surface_variant; }
+        }
+    }
+}

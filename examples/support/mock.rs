@@ -1,0 +1,324 @@
+//! A small stand-in for Home Assistant: the websocket and REST calls that Rosebush uses.
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+use tungstenite::Message;
+
+pub const TOKEN: &str = "mock-token";
+
+#[derive(Default)]
+struct Home {
+    states: BTreeMap<String, Value>,
+    calls: Vec<(String, Value)>,
+    /// Everything ever sent to subscribers; each connection remembers how far it got.
+    events: Vec<Value>,
+    refuse_services: bool,
+    accept: bool,
+    /// Goes up to drop all open connections.
+    cut: usize,
+}
+
+#[derive(Clone)]
+pub struct Mock {
+    home: Arc<Mutex<Home>>,
+    pub logins: Arc<AtomicUsize>,
+    pub url: String,
+}
+
+#[allow(dead_code)]
+impl Mock {
+    pub fn start(port: u16) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let mock = Self { home: Arc::new(Mutex::new(Home { states: states(), accept: true, ..Default::default() })), logins: Arc::default(), url };
+        let server = mock.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let server = server.clone();
+                thread::spawn(move || server.serve(stream));
+            }
+        });
+        mock
+    }
+
+    /// Service calls so far, oldest first, as ("light.turn_on", data). Empties the list.
+    pub fn take_calls(&self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.home.lock().unwrap().calls)
+    }
+    pub fn call_count(&self) -> usize {
+        self.home.lock().unwrap().calls.len()
+    }
+    pub fn refuse_services(&self, refuse: bool) {
+        self.home.lock().unwrap().refuse_services = refuse;
+    }
+    /// Drops every connection and refuses new ones until `accept(true)`.
+    pub fn accept(&self, accept: bool) {
+        let mut home = self.home.lock().unwrap();
+        home.accept = accept;
+        home.cut += usize::from(!accept);
+    }
+    /// Changes an entity the way a wall switch would.
+    pub fn change(&self, entity: &str, change: impl FnOnce(&mut Value)) {
+        self.home.lock().unwrap().change(entity, change);
+    }
+    pub fn browser_mod(&self, message: &str) {
+        self.home.lock().unwrap().events.push(json!({"command": "notification", "message": message}));
+    }
+
+    fn serve(&self, stream: TcpStream) {
+        if !self.home.lock().unwrap().accept {
+            return;
+        }
+        let mut start = [0; 256];
+        let read = stream.peek(&mut start).unwrap_or(0);
+        if String::from_utf8_lossy(&start[..read]).starts_with("GET /api/websocket") {
+            let _ = self.websocket(stream);
+        } else {
+            let _ = self.http(stream);
+        }
+    }
+
+    fn websocket(&self, stream: TcpStream) -> Result<(), Box<dyn std::error::Error>> {
+        let mut socket = tungstenite::accept(stream).map_err(|error| error.to_string())?;
+        let send = |socket: &mut tungstenite::WebSocket<TcpStream>, message: Value| socket.send(Message::text(message.to_string()));
+        send(&mut socket, json!({"type": "auth_required", "ha_version": "mock"}))?;
+        let auth: Value = serde_json::from_str(&socket.read()?.to_string())?;
+        self.logins.fetch_add(1, Ordering::Relaxed);
+        if auth["access_token"] != TOKEN {
+            send(&mut socket, json!({"type": "auth_invalid", "message": "Invalid access token"}))?;
+            return Ok(());
+        }
+        send(&mut socket, json!({"type": "auth_ok"}))?;
+        socket.get_mut().set_read_timeout(Some(Duration::from_millis(20)))?;
+        let (mut sent, cut) = {
+            let home = self.home.lock().unwrap();
+            (home.events.len(), home.cut)
+        };
+        let (mut states_id, mut browser_id) = (Value::Null, Value::Null);
+        loop {
+            let waiting = {
+                let home = self.home.lock().unwrap();
+                if home.cut != cut {
+                    return Ok(());
+                }
+                let waiting = home.events[sent..].to_vec();
+                sent = home.events.len();
+                waiting
+            };
+            for event in waiting {
+                let id = if event["command"].is_null() { &states_id } else { &browser_id };
+                if !id.is_null() {
+                    send(&mut socket, json!({"id": id, "type": "event", "event": event}))?;
+                }
+            }
+            let message = match socket.read() {
+                Ok(Message::Text(text)) => serde_json::from_str::<Value>(&text)?,
+                Ok(_) => continue,
+                Err(tungstenite::Error::Io(error)) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let id = message["id"].clone();
+            let result = match message["type"].as_str().unwrap_or_default() {
+                "ping" => {
+                    send(&mut socket, json!({"id": id, "type": "pong"}))?;
+                    continue;
+                }
+                "subscribe_events" => {
+                    if message["event_type"] == "state_changed" {
+                        states_id = id.clone();
+                    }
+                    Ok(Value::Null)
+                }
+                "get_states" => Ok(self.home.lock().unwrap().states.values().cloned().collect()),
+                "lovelace/config" if message["url_path"].is_null() => Ok(dashboard()),
+                "lovelace/config" if message["url_path"] == "energy-wall" => Ok(json!({"views": [{"cards": [{"type": "tile", "entity": "sensor.power"}]}]})),
+                "lovelace/config" => Err("Unknown config specified"),
+                "frontend/get_icons" if message["category"] == "entity_component" => Ok(json!({"resources": {
+                    "switch": {"_": {"default": "mdi:toggle-switch-variant"}, "outlet": {"default": "mdi:power-plug", "state": {"off": "mdi:power-plug-off"}}},
+                    "binary_sensor": {"connectivity": {"default": "mdi:close-network-outline", "state": {"on": "mdi:check-network-outline"}}},
+                    "climate": {"_": {"default": "mdi:thermostat"}},
+                    "weather": {"_": {"default": "mdi:weather-partly-cloudy"}},
+                }})),
+                "lovelace/dashboards/list" => Ok(json!([{"url_path": "energy-wall", "title": "Energy"}])),
+                "browser_mod/connect" => {
+                    browser_id = id.clone();
+                    Ok(Value::Null)
+                }
+                "browser_mod/register" => continue,
+                _ => Err("Unknown command"),
+            };
+            let answer = match result {
+                Ok(result) => json!({"id": id, "type": "result", "success": true, "result": result}),
+                Err(error) => json!({"id": id, "type": "result", "success": false, "error": {"code": "error", "message": error}}),
+            };
+            send(&mut socket, answer)?;
+        }
+    }
+
+    fn http(&self, stream: TcpStream) -> std::io::Result<()> {
+        let mut reader = BufReader::new(stream);
+        let mut first = String::new();
+        reader.read_line(&mut first)?;
+        let (mut length, mut authorized) = (0, false);
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            let line = line.trim();
+            if line.is_empty() {
+                break;
+            }
+            let (name, value) = line.split_once(": ").unwrap_or((line, ""));
+            match name.to_lowercase().as_str() {
+                "content-length" => length = value.parse().unwrap_or(0),
+                "authorization" => authorized = value == format!("Bearer {TOKEN}"),
+                _ => {}
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body)?;
+        let path = first.split(' ').nth(1).unwrap_or_default();
+        let now = chrono::Local::now();
+        let (status, kind, answer) = if path.starts_with("/art.png") {
+            ("200 OK", "image/png", art())
+        } else if path == "/api/tts_proxy/chime.flac" {
+            ("200 OK", "audio/flac", include_bytes!("../../assets/voice/sounds/timer_finished.flac").to_vec())
+        } else if !authorized {
+            ("401 Unauthorized", "text/plain", Vec::new())
+        } else if path == "/api/template" {
+            ("200 OK", "text/plain", now.to_rfc3339().into_bytes())
+        } else if path.starts_with("/api/calendars/calendar.family") {
+            let at = |days, time: &str| format!("{}T{time}{}", (now + chrono::Days::new(days)).format("%Y-%m-%d"), now.format("%:z"));
+            let events = json!([
+                {"summary": "Swimming lesson", "start": {"dateTime": at(1, "16:00:00")}, "end": {"dateTime": at(1, "16:45:00")}},
+                {"summary": "Bin day", "start": {"date": now.format("%Y-%m-%d").to_string()}, "end": {"date": now.format("%Y-%m-%d").to_string()}},
+            ]);
+            ("200 OK", "application/json", events.to_string().into_bytes())
+        } else if let Some(service) = path.strip_prefix("/api/services/") {
+            let mut home = self.home.lock().unwrap();
+            if home.refuse_services {
+                ("500 Internal Server Error", "text/plain", Vec::new())
+            } else {
+                home.call(&service.replace('/', "."), serde_json::from_slice(&body).unwrap_or_default());
+                ("200 OK", "application/json", b"[]".to_vec())
+            }
+        } else if let Some(flow) = path.strip_prefix("/api/config/config_entries/flow") {
+            // The dialog that adds an ESPHome device: its address, then its key.
+            let data: Value = serde_json::from_slice(&body).unwrap_or_default();
+            self.home.lock().unwrap().calls.push((format!("flow{flow}"), data.clone()));
+            let answer = if flow.is_empty() {
+                json!({"flow_id": "f1", "type": "form", "step_id": "user", "errors": {}})
+            } else if data["host"].is_string() {
+                json!({"flow_id": "f1", "type": "form", "step_id": "encryption_key", "errors": {}})
+            } else {
+                json!({"flow_id": "f1", "type": "create_entry", "title": "Rosebush"})
+            };
+            ("200 OK", "application/json", answer.to_string().into_bytes())
+        } else if path == "/api/" {
+            ("200 OK", "application/json", b"{}".to_vec())
+        } else {
+            ("404 Not Found", "text/plain", Vec::new())
+        };
+        let stream = reader.get_mut();
+        write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", answer.len())?;
+        stream.write_all(&answer)
+    }
+}
+
+impl Home {
+    fn change(&mut self, entity: &str, change: impl FnOnce(&mut Value)) {
+        let Some(state) = self.states.get_mut(entity) else { return };
+        let old = state.clone();
+        change(state);
+        let event = json!({"event_type": "state_changed", "data": {"entity_id": entity, "old_state": old, "new_state": state}});
+        self.events.push(event);
+    }
+
+    fn call(&mut self, service: &str, data: Value) {
+        println!("mock: {service} {data}");
+        for entity in data["entity_id"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            self.change(entity, |state| {
+                let on = state["state"] == "on";
+                let attributes = state["attributes"].as_object_mut().unwrap();
+                for name in ["temperature", "volume_level", "color_temp_kelvin", "rgb_color"] {
+                    if let Some(value) = data.get(name) {
+                        attributes.insert(name.into(), value.clone());
+                    }
+                }
+                if let Some(percent) = data["brightness_pct"].as_f64() {
+                    attributes.insert("brightness".into(), json!((percent * 2.55).round()));
+                }
+                if data.get("rgb_color").is_some() {
+                    attributes.insert("color_mode".into(), "rgb".into());
+                }
+                if service == "media_player.media_next_track" {
+                    attributes.insert("media_title".into(), "Second Song".into());
+                    attributes.insert("media_position".into(), json!(0));
+                }
+                let next = match service.split_once('.').unwrap().1 {
+                    "toggle" => if on { "off" } else { "on" },
+                    "turn_on" if !service.starts_with("scene") && !service.starts_with("script") => "on",
+                    "turn_off" => "off",
+                    "media_pause" => "paused",
+                    "media_play" => "playing",
+                    _ => return,
+                };
+                state["state"] = next.into();
+            });
+        }
+        self.calls.push((service.to_owned(), data));
+    }
+}
+
+fn states() -> BTreeMap<String, Value> {
+    let updated = chrono::Utc::now().to_rfc3339();
+    let alarm = (chrono::Utc::now() + chrono::TimeDelta::hours(9)).to_rfc3339();
+    let colour = json!(["color_temp", "rgb"]);
+    [
+        ("light.bed", "on", json!({"friendly_name": "Bed", "brightness": 128, "supported_color_modes": colour, "color_mode": "color_temp", "color_temp_kelvin": 2700, "min_color_temp_kelvin": 2200, "max_color_temp_kelvin": 6500})),
+        ("light.desk", "off", json!({"friendly_name": "Desk", "supported_color_modes": ["brightness"]})),
+        ("light.shed", "unavailable", json!({"friendly_name": "Shed"})),
+        ("switch.grill", "off", json!({"friendly_name": "Grill light", "device_class": "outlet"})),
+        ("switch.chargers", "on", json!({"friendly_name": "Desk chargers"})),
+        ("climate.hall", "heat", json!({"friendly_name": "Hall", "temperature": 68, "current_temperature": 66, "min_temp": 45, "max_temp": 95, "hvac_action": "heating"})),
+        ("media_player.den", "playing", json!({"friendly_name": "Den speaker", "media_title": "First Song", "media_artist": "The Mocks", "media_album_name": "Fixtures", "media_duration": 240, "media_position": 60, "media_position_updated_at": updated, "volume_level": 0.4, "source": "Test radio", "entity_picture": "/art.png?token=x"})),
+        ("weather.home", "partlycloudy", json!({"friendly_name": "Home", "temperature": 54.2, "temperature_unit": "°F"})),
+        ("sensor.phone_next_alarm", alarm.as_str(), json!({"friendly_name": "Phone next alarm", "device_class": "timestamp"})),
+        ("sensor.power", "412", json!({"friendly_name": "Power", "unit_of_measurement": "W"})),
+        ("binary_sensor.server", "on", json!({"friendly_name": "Server", "device_class": "connectivity"})),
+        ("script.good_morning", "off", json!({"friendly_name": "Good morning"})),
+        ("calendar.family", "off", json!({"friendly_name": "Family"})),
+    ]
+    .into_iter()
+    .map(|(entity, state, attributes)| (entity.to_owned(), json!({"entity_id": entity, "state": state, "attributes": attributes})))
+    .collect()
+}
+
+fn dashboard() -> Value {
+    json!({"views": [{"type": "sections", "badges": [{"type": "entity", "entity": "sensor.power"}, {"type": "entity", "entity": "switch.chargers", "show_name": true}], "sections": [
+        {"cards": [
+            {"type": "custom:material-slider-card", "entity": "light.bed", "icon": "m3of:lightbulb"},
+            {"type": "thermostat", "entity": "climate.hall"},
+            {"type": "custom:material-slider-card", "entity": "light.desk", "icon": "m3of:lightbulb"},
+        ]},
+        {"cards": [
+            {"type": "heading", "heading": "Switches"},
+            {"type": "tile", "entity": "switch.grill", "features": [{"type": "toggle"}]},
+            {"type": "tile", "entity": "switch.chargers"},
+            {"type": "tile", "entity": "binary_sensor.server"},
+            {"type": "tile", "entity": "sensor.phone_next_alarm"},
+        ]},
+        {"cards": [{"type": "custom:calendar-card-pro", "entities": [{"entity": "calendar.family"}]}, {"type": "weather-forecast", "entity": "weather.home"}, {"type": "tile", "entity": "sensor.power"}, {"type": "light", "entity": "light.bed"}]},
+    ]}]})
+}
+
+fn art() -> Vec<u8> {
+    let picture = image::RgbImage::from_fn(300, 300, |x, y| image::Rgb([(x * 255 / 300) as u8, 90, (y * 255 / 300) as u8]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    bytes.into_inner()
+}

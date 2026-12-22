@@ -1,0 +1,84 @@
+import { MaterialPalette } from "@material";
+import { SliderTile, ClimateTile, Tile, Label, Glyph } from "../tiles.slint";
+import { CalendarTile } from "../calendar.slint";
+import { Home } from "../state.slint";
+import { Theme } from "../theme.slint";
+
+// Shows the chosen Home Assistant dashboard and nothing else. The app works out
+// every position in `src/model.rs`; each section is one group of tiles.
+export component HomeControlPage {
+    property <length> top: Home.badges.length > 0 ? 52px : 0px;
+
+    if Home.tiles.length == 0 && Home.badges.length == 0: Label {
+        width: 100%; height: 100%;
+        horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+        text: Home.connection-note != "" ? Home.connection-note : "This dashboard has no cards to show.\nChoose another one in Settings, Network.";
+        size: 20px; color: MaterialPalette.on_surface_variant;
+    }
+
+    Flickable {
+        width: 100%;
+        height: 100%;
+        content-width: self.width;
+        content-height: max(self.height, root.top + Home.tiles-height);
+
+        if Home.badges.length > 0: Flickable {
+            x: 0; y: 0; width: root.width; height: 40px;
+            content-width: max(self.width, badges.preferred-width);
+            badges := HorizontalLayout {
+                x: 0; height: 40px;
+                width: self.preferred-width;
+                spacing: 8px;
+                for badge in Home.badges: Rectangle {
+                    border-radius: self.height / 2;
+                    background: badge.on ? MaterialPalette.tertiary_container : MaterialPalette.surface_container_high;
+                    property <color> foreground: badge.on ? MaterialPalette.on_tertiary_container : MaterialPalette.on_surface;
+                    HorizontalLayout {
+                        padding-left: 14px; padding-right: 16px; spacing: 8px;
+                        if badge.glyph != "": Rectangle { width: 22px; Glyph { width: 22px; glyph: badge.glyph; font: badge.glyph-font; color: foreground; } }
+                        if badge.text != "": Label { vertical-alignment: center; text: badge.text; size: 16px; weight: Theme.medium; color: foreground; }
+                    }
+                }
+            }
+        }
+
+        for group in Home.groups: Rectangle {
+            x: group.x; y: root.top + group.y; width: group.width; height: group.height;
+            border-radius: Theme.corner-tile + 8px;
+            background: MaterialPalette.surface_container_low;
+        }
+        for heading in Home.headings: Label {
+            x: heading.x + 16px; y: root.top + heading.y; width: heading.width - 32px; height: 32px;
+            vertical-alignment: center;
+            text: heading.text; size: 20px; weight: Theme.medium;
+        }
+        for tile in Home.tiles: Rectangle {
+            x: tile.x; y: root.top + tile.y; width: tile.width; height: tile.height;
+            if tile.kind == "slider": SliderTile {
+                width: 100%; height: 100%;
+                glyph: tile.glyph; glyph-font: tile.glyph-font; title: tile.title; value: tile.level; on: tile.on; available: tile.clickable;
+                switched(on) => { Home.switch-light(tile.entity, on); }
+                level-set(level) => { Home.set-level(tile.entity, level); }
+                held => { Home.open-light(tile.entity, tile.title, tile.on, tile.level); }
+            }
+            if tile.kind == "climate": ClimateTile {
+                width: 100%; height: 100%;
+                title: tile.title; glyph: tile.glyph; glyph-font: tile.glyph-font; status: tile.status;
+                target: tile.target; minimum: tile.minimum; maximum: tile.maximum; available: tile.clickable;
+                target-set(target) => { Home.request-temperature(tile.entity, target); }
+            }
+            if tile.kind == "tile": Tile {
+                width: 100%; height: 100%;
+                clickable: tile.clickable;
+                glyph: tile.glyph; glyph-font: tile.glyph-font; title: tile.title; status: tile.status;
+                background: tile.on ? MaterialPalette.tertiary_container : MaterialPalette.surface_container_high;
+                foreground: tile.on ? MaterialPalette.on_tertiary_container : MaterialPalette.on_surface;
+                clicked => { Home.request-tile(tile.entity); }
+            }
+            if tile.kind == "calendar": CalendarTile {
+                width: 100%; height: 100%;
+                days: tile.days;
+            }
+        }
+    }
+}

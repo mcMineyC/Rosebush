@@ -1,0 +1,32 @@
+import { MaterialPalette, Icon } from "@material";
+import { Card, Label } from "../tiles.slint";
+import { Clock, Agenda } from "../state.slint";
+import { AppIcons } from "../icons.slint";
+import { Theme } from "../theme.slint";
+
+export component TodayPage {
+    Card {
+        x: 0; y: 0; width: 392px; height: 428px;
+        background: MaterialPalette.primary_container;
+        Label { x: 28px; y: 28px; text: Clock.weekday; size: 28px; color: MaterialPalette.on_primary_container; }
+        Label { x: 28px; y: 66px; width: 336px; text: Clock.date; size: 48px; weight: Theme.medium; color: MaterialPalette.on_primary_container; }
+        Icon { x: 28px; y: 160px; width: 32px; source: AppIcons.alarm; colorize: MaterialPalette.on_primary_container; }
+        Label { x: 76px; y: 162px; text: Agenda.alarm == "" ? "No alarm set" : "Next alarm · " + Agenda.alarm; size: 24px; color: MaterialPalette.on_primary_container; }
+        Icon { x: 28px; y: 220px; width: 32px; source: Agenda.sunny ? AppIcons.light-mode : AppIcons.thermostat; colorize: MaterialPalette.on_primary_container; }
+        Label { x: 76px; y: 222px; width: 290px; text: Agenda.weather == "" ? "Weather unavailable" : Agenda.weather; size: 24px; color: MaterialPalette.on_primary_container; }
+    }
+    Card {
+        x: 408px; y: 0; width: 464px; height: 252px;
+        Label { x: 28px; y: 28px; text: "UP NEXT"; size: 16px; weight: Theme.medium; color: MaterialPalette.on_surface_variant; }
+        Icon { x: 408px; y: 26px; width: 28px; source: AppIcons.today; }
+        Label { x: 28px; y: 62px; text: Agenda.next-time; size: 48px; weight: Theme.medium; }
+        Label { x: 28px; y: 132px; width: 408px; text: Agenda.next-title; size: 30px; }
+        Label { x: 28px; y: 194px; text: Agenda.next-detail; size: 20px; color: MaterialPalette.on_surface_variant; }
+    }
+    Card {
+        x: 408px; y: 268px; width: 464px; height: 160px;
+        background: MaterialPalette.surface_container_highest;
+        Label { x: 28px; y: 28px; text: "Your day at a glance"; size: 26px; weight: Theme.medium; }
+        Label { x: 28px; y: 84px; width: 408px; text: Agenda.glance; size: 20px; color: MaterialPalette.on_surface_variant; }
+    }
+}

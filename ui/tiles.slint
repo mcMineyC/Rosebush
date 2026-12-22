@@ -1,0 +1,215 @@
+// Nest Hub style tiles, built from the Material library's theme and controls.
+import { MaterialPalette, MaterialText, Icon, MaterialAnimations, StateLayerArea, TonalIconButton } from "@material";
+import { Theme } from "theme.slint";
+import { AppIcons } from "icons.slint";
+
+export component Label inherits MaterialText {
+    in property <length> size: 16px;
+    in property <int> weight: Theme.regular;
+    font-size: root.size;
+    font-weight: root.weight;
+    color: MaterialPalette.on_surface;
+}
+
+// One character of an icon font, as wide as it is high.
+export component Glyph {
+    in property <string> glyph;
+    in property <string> font;
+    in property <color> color: MaterialPalette.on_surface;
+    height: self.width;
+    Text { width: 100%; height: 100%; text: root.glyph; font-family: root.font; font-size: root.width; font-weight: 400; color: root.color; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+// Shows `glyph` if there is one, otherwise `icon`. Low tiles have the text beside the icon.
+component TileContent {
+    in property <image> icon;
+    in property <string> glyph;
+    in property <string> glyph-font;
+    in property <string> title;
+    in property <string> status;
+    in property <color> foreground: MaterialPalette.on_surface;
+
+    property <bool> low: root.height < 120px;
+    property <length> icon-y: root.low ? (root.height - 32px) / 2 : 20px;
+    property <length> text-x: root.low ? 68px : 20px;
+    property <length> text-y: root.low ? (root.height - 50px) / 2 : root.height - 72px;
+
+    if root.glyph == "": Icon { x: 20px; y: root.icon-y; width: 32px; source: root.icon; colorize: root.foreground; }
+    if root.glyph != "": Glyph { x: 20px; y: root.icon-y; width: 32px; glyph: root.glyph; font: root.glyph-font; color: root.foreground; }
+    Label { x: root.text-x; y: root.text-y; width: root.width - self.x - 20px; text: root.title; size: 20px; weight: Theme.medium; color: root.foreground; }
+    Label { x: root.text-x; y: root.text-y + 30px; width: root.width - self.x - 20px; text: root.status; color: root.foreground; }
+}
+
+// A plain card. Tappable when `clickable` is set.
+export component Card inherits Rectangle {
+    in property <bool> clickable;
+    in property <color> foreground: MaterialPalette.on_surface;
+    callback clicked;
+    border-radius: Theme.corner-xl;
+    background: MaterialPalette.surface_container;
+    if root.clickable: StateLayerArea {
+        width: 100%;
+        height: 100%;
+        border_radius: root.border-radius;
+        color: root.foreground;
+        clicked => { root.clicked(); }
+    }
+    @children
+}
+
+export component Tile inherits Card {
+    in property <image> icon;
+    in property <string> glyph;
+    in property <string> glyph-font;
+    in property <string> title;
+    in property <string> status;
+    border-radius: Theme.corner-tile;
+    accessible-role: button;
+    accessible-enabled: root.clickable;
+    accessible-label: root.title + ", " + root.status;
+    accessible-action-default => { root.clicked(); }
+    animate background { duration: MaterialAnimations.standard_accelerate_duration; }
+    TileContent { width: 100%; height: 100%; icon: root.icon; glyph: root.glyph; glyph-font: root.glyph-font; title: root.title; status: root.status; foreground: root.foreground; }
+}
+
+// The whole card is the slider: drag anywhere to set the level, tap to switch
+// on or off, and hold for more controls. The card shows `value` and `on`; it
+// reports changes and leaves it to the owner to update them.
+export component SliderTile inherits Rectangle {
+    in property <image> icon;
+    in property <string> glyph;
+    in property <string> glyph-font;
+    in property <string> title;
+    in property <float> minimum: 0;
+    in property <bool> switchable: true;
+    in property <bool> available: true;
+    // Report every step of a drag, not only the last one.
+    in property <bool> live;
+    in property <float> value;
+    in property <bool> on: true;
+    callback held;
+    callback switched(bool);
+    callback level-set(float);
+
+    property <float> drag-level;
+    property <float> shown: root.dragging ? root.drag-level : root.on && root.available ? root.value : 0;
+    property <float> start-value;
+    property <bool> dragging;
+    property <bool> hold-fired;
+    property <length> fill-width: root.width * root.shown / 100;
+
+    pure function limited(level: float) -> float {
+        clamp(round(level), max(root.minimum, 1), 100)
+    }
+
+    border-radius: Theme.corner-tile;
+    background: MaterialPalette.surface_container_high;
+    accessible-role: slider;
+    accessible-label: root.title;
+    accessible-value: round(root.shown);
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: 100;
+    accessible-value-step: 5;
+    accessible-action-increment => { root.level-set(root.limited(root.shown + 5)); }
+    accessible-action-decrement => { root.level-set(root.limited(root.shown - 5)); }
+
+    // The clip only has to follow the card's own corners.
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: root.border-radius;
+        clip: true;
+        Rectangle {
+            x: 0;
+            width: root.fill-width;
+            background: MaterialPalette.tertiary_container;
+            animate width { duration: root.dragging ? 0ms : MaterialAnimations.standard_decelerate_duration; easing: MaterialAnimations.standard_easing; }
+        }
+    }
+
+    TileContent {
+        width: 100%;
+        height: 100%;
+        icon: root.icon;
+        glyph: root.glyph;
+        glyph-font: root.glyph-font;
+        title: root.title;
+        status: !root.available ? "Unavailable" : root.on || root.dragging ? round(root.shown) + "%" : "Off";
+        foreground: root.available && (root.on || root.dragging) ? MaterialPalette.on_tertiary_container : MaterialPalette.on_surface;
+    }
+
+    touch := TouchArea {
+        enabled: root.available;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.start-value = root.shown;
+                root.dragging = false;
+                root.hold-fired = false;
+            }
+            if event.kind == PointerEventKind.cancel {
+                root.dragging = false;
+            }
+        }
+        function follow() {
+            if !root.dragging && !root.hold-fired && abs(self.mouse-x - self.pressed-x) > 10px {
+                root.drag-level = root.start-value;
+                root.dragging = true;
+            }
+            if root.dragging {
+                root.drag-level = root.limited(root.start-value + (self.mouse-x - self.pressed-x) / root.width * 100);
+                if root.live { root.level-set(root.drag-level); }
+            }
+        }
+        moved => { self.follow(); }
+        clicked => {
+            // A scrolling page holds back a quick swipe and delivers it without any movement.
+            self.follow();
+            if root.dragging {
+                root.level-set(root.drag-level);
+            } else if !root.hold-fired && root.switchable {
+                root.switched(!root.on);
+            }
+            root.dragging = false;
+        }
+    }
+
+    Timer {
+        interval: 500ms;
+        running: touch.pressed && !root.dragging && !root.hold-fired;
+        triggered => {
+            root.hold-fired = true;
+            root.held();
+        }
+    }
+}
+
+export component ClimateTile inherits Card {
+    in property <string> title: "Climate";
+    in property <string> glyph;
+    in property <string> glyph-font;
+    in property <int> target;
+    in property <int> minimum: 10;
+    in property <int> maximum: 30;
+    in property <bool> available: true;
+    callback target-set(int);
+    in property <string> status;
+    border-radius: Theme.corner-tile;
+    background: MaterialPalette.surface_container_high;
+    Label { x: 20px; y: 18px; width: root.width - 80px; text: root.title; size: 20px; weight: Theme.medium; }
+    Label { x: 20px; y: 46px; text: root.status; color: MaterialPalette.on_surface_variant; }
+    if root.glyph == "": Icon { x: root.width - 52px; y: 20px; width: 32px; source: AppIcons.thermostat; colorize: MaterialPalette.on_surface; }
+    if root.glyph != "": Glyph { x: root.width - 52px; y: 20px; width: 32px; glyph: root.glyph; font: root.glyph-font; }
+    Label { x: 20px; y: 74px; text: root.available ? root.target + "°" : "–"; size: 48px; weight: Theme.medium; }
+    TonalIconButton {
+        x: root.width - 144px; y: root.height - 74px; width: 56px; height: 56px;
+        icon: AppIcons.remove; enabled: root.available && root.target > root.minimum;
+        accessible-label: "Lower temperature";
+        clicked => { root.target-set(root.target - 1); }
+    }
+    TonalIconButton {
+        x: root.width - 76px; y: root.height - 74px; width: 56px; height: 56px;
+        icon: AppIcons.add; enabled: root.available && root.target < root.maximum;
+        accessible-label: "Raise temperature";
+        clicked => { root.target-set(root.target + 1); }
+    }
+}

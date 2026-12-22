@@ -1,0 +1,285 @@
+// Everything the screens share. The defaults are sample data for previews and
+// `examples/ui_check.rs`; the app replaces them from `src/app.rs`.
+export global Clock {
+    in property <string> time: "9:41";
+    in property <string> weekday: "Monday";
+    in property <string> date: "June 9";
+    in property <string> greeting: "Good morning";
+}
+
+// `calendar` numbers the card's calendars, for their colours. `over` is in the past.
+export struct CalendarEvent { title: string, detail: string, calendar: int, over: bool }
+export struct CalendarDay { title: string, weekday: string, number: string, month: string, events: [CalendarEvent] }
+
+// One card from the Home Assistant dashboard. `kind` is "slider", "climate", "tile" or "calendar".
+// `glyph` is the icon: a character of the font `glyph-font`.
+export struct DashTile {
+    kind: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    entity: string,
+    title: string,
+    status: string,
+    glyph: string,
+    glyph-font: string,
+    on: bool,
+    level: float,
+    clickable: bool,
+    target: int,
+    minimum: int,
+    maximum: int,
+    days: [CalendarDay],
+}
+export struct DashGroup { x: length, y: length, width: length, height: length }
+export struct DashHeading { text: string, x: length, y: length, width: length }
+export struct DashBadge { glyph: string, glyph-font: string, text: string, on: bool }
+
+export global Home {
+    in-out property <string> light-entity: "light.living_room";
+    in-out property <string> light-name: "Living room";
+    in-out property <bool> light-available: true;
+    in-out property <bool> lights-on: true;
+    in-out property <float> lights-level: 50;
+
+    in-out property <float> screen-brightness: 50;
+    // Darkens the picture to match `screen-brightness`. Off for sample data.
+    in property <bool> dim-screen;
+
+    in-out property <string> climate-entity: "climate.home";
+    in-out property <bool> climate-available: true;
+    in-out property <int> target-temperature: 21;
+    in-out property <int> target-minimum: 10;
+    in-out property <int> target-maximum: 30;
+    in-out property <string> climate-status: "Heating";
+
+    in-out property <bool> routine-available: true;
+    in-out property <string> routine-name: "Good morning";
+    in-out property <bool> routine-done;
+
+    in-out property <[DashBadge]> badges: [
+        { glyph: "\u{f0238}", glyph-font: "Material Design Icons", text: "12 days" },
+        { glyph: "\u{f06a5}", glyph-font: "Material Design Icons", text: "Coffee maker · On", on: true },
+    ];
+    in-out property <[DashGroup]> groups: [
+        { x: 0px, y: 0px, width: 872px, height: 208px },
+        { x: 0px, y: 220px, width: 872px, height: 248px },
+        { x: 0px, y: 480px, width: 872px, height: 408px },
+    ];
+    in-out property <[DashHeading]> headings: [{ text: "Kitchen", x: 8px, y: 228px, width: 856px }];
+    in-out property <[DashTile]> tiles: [
+        { kind: "slider", x: 8px, y: 8px, width: 424px, height: 92px, entity: "light.living_room", title: "Living room", glyph: "\u{e0f0}", glyph-font: "Material Symbols Filled", on: true, level: 50, clickable: true },
+        { kind: "slider", x: 8px, y: 108px, width: 424px, height: 92px, entity: "light.desk", title: "Desk", glyph: "\u{e0f0}", glyph-font: "Material Symbols Filled", on: true, level: 80, clickable: true },
+        { kind: "climate", x: 440px, y: 8px, width: 424px, height: 192px, entity: "climate.home", title: "Climate", status: "Heating", glyph: "\u{f0393}", glyph-font: "Material Design Icons", clickable: true, target: 21, minimum: 10, maximum: 30 },
+        { kind: "tile", x: 8px, y: 268px, width: 208px, height: 192px, entity: "switch.coffee", title: "Coffee maker", status: "On", glyph: "\u{f06a5}", glyph-font: "Material Design Icons", on: true, clickable: true },
+        { kind: "tile", x: 224px, y: 268px, width: 208px, height: 192px, entity: "switch.kettle", title: "Kettle", status: "Off", glyph: "\u{f1425}", glyph-font: "Material Design Icons", clickable: true },
+        { kind: "tile", x: 440px, y: 268px, width: 208px, height: 192px, entity: "binary_sensor.server", title: "Server", status: "On", glyph: "\u{f0c54}", glyph-font: "Material Design Icons" },
+        { kind: "tile", x: 656px, y: 268px, width: 208px, height: 192px, entity: "weather.home", title: "Home", status: "22° Sunny", glyph: "\u{f0599}", glyph-font: "Material Design Icons" },
+        { kind: "calendar", x: 8px, y: 488px, width: 856px, height: 392px, days: [
+            { title: "Today", weekday: "Mon", number: "9", month: "June", events: [
+                { title: "Breakfast with Sam", detail: "8:00 AM – 8:45 AM · Family", calendar: 0, over: true },
+                { title: "Design catch-up", detail: "10:30 AM – 11:00 AM · Work", calendar: 1 },
+                { title: "Dentist", detail: "2:00 PM – 2:30 PM · Family", calendar: 0 },
+                { title: "Bin day", detail: "All day · House", calendar: 2 },
+            ] },
+            { title: "Tomorrow", weekday: "Tue", number: "10", month: "June", events: [{ title: "Swimming lesson", detail: "4:00 PM – 4:45 PM · Family", calendar: 0 }] },
+            { title: "Wednesday", weekday: "Wed", number: "11", month: "June" },
+            { title: "Thursday", weekday: "Thu", number: "12", month: "June", events: [{ title: "Planning", detail: "9:00 AM – 10:00 AM · Work", calendar: 1 }, { title: "Dinner out", detail: "7:00 PM – 9:00 PM · Family", calendar: 0 }] },
+            { title: "Friday", weekday: "Fri", number: "13", month: "June" },
+            { title: "Saturday", weekday: "Sat", number: "14", month: "June", events: [{ title: "Market", detail: "All day · House", calendar: 2 }] },
+            { title: "Sunday", weekday: "Sun", number: "15", month: "June" },
+        ] },
+    ];
+    in-out property <length> tiles-height: 888px;
+
+    // Shown at the bottom left while Home Assistant is not connected.
+    in-out property <string> connection-note;
+
+    // The light that the hold-to-open controls belong to.
+    in-out property <bool> show-light-controls;
+    in-out property <string> popup-entity;
+    in-out property <string> popup-name;
+    in-out property <bool> popup-on;
+    in-out property <float> popup-level;
+    in-out property <int> popup-colour: 1;
+    in-out property <bool> popup-has-temperature: true;
+    in-out property <bool> popup-has-colour: true;
+
+    // Requests to the app. Use the functions below, which also update the screen at once.
+    callback popup-opened();
+    callback request-switch(string, bool);
+    callback request-level(string, float);
+    callback request-colour(string, int);
+    callback request-temperature(string, int);
+    callback request-routine();
+    callback request-tile(string);
+    callback brightness-changed(float);
+
+    public function open-light(entity: string, name: string, on: bool, level: float) {
+        root.popup-entity = entity;
+        root.popup-name = name;
+        root.popup-on = on;
+        root.popup-level = level;
+        root.popup-opened();
+        root.show-light-controls = true;
+    }
+    public function switch-light(entity: string, on: bool) {
+        if entity == root.light-entity { root.lights-on = on; }
+        if entity == root.popup-entity { root.popup-on = on; }
+        root.request-switch(entity, on);
+    }
+    public function set-level(entity: string, level: float) {
+        if entity == root.light-entity { root.lights-on = true; root.lights-level = level; }
+        if entity == root.popup-entity { root.popup-on = true; root.popup-level = level; }
+        root.request-level(entity, level);
+    }
+    public function set-colour(entity: string, colour: int) {
+        if entity == root.light-entity { root.lights-on = true; }
+        root.popup-colour = colour;
+        root.popup-on = true;
+        root.request-colour(entity, colour);
+    }
+    public function set-temperature(target: int) {
+        root.target-temperature = target;
+        root.request-temperature(root.climate-entity, target);
+    }
+    public function run-routine() {
+        root.routine-done = true;
+        root.request-routine();
+    }
+    public function set-brightness(level: float) {
+        root.screen-brightness = level;
+        root.brightness-changed(level);
+    }
+}
+
+export global Agenda {
+    in-out property <string> weather: "22° Sunny";
+    in-out property <bool> sunny: true;
+    in-out property <string> alarm: "7:00 AM";
+    in-out property <string> next-time: "10:30 AM";
+    in-out property <string> next-title: "Design catch-up";
+    in-out property <string> next-detail: "30 min";
+    in-out property <string> glance: "Next: Design catch-up";
+}
+
+export global Player {
+    in-out property <bool> available: true;
+    in-out property <bool> playing: true;
+    in-out property <float> position: 102;
+    in-out property <float> volume: 50;
+    in-out property <float> length: 330;
+    in-out property <string> playlist: "MY PLAYLIST #26";
+    in-out property <string> title: "This is Not a Test";
+    in-out property <string> artist: "TobyMac · The Elements";
+    in-out property <string> room: "living room";
+    in-out property <bool> has-art;
+    in-out property <image> art;
+
+    callback request-play-pause();
+    callback request-next();
+    callback request-previous();
+    callback request-seek(float);
+    callback request-volume(float);
+
+    public function play-pause() {
+        root.playing = !root.playing;
+        root.request-play-pause();
+    }
+
+    public pure function clock-text(seconds: float) -> string {
+        floor(seconds / 60) + ":" + (mod(floor(seconds), 60) < 10 ? "0" : "") + mod(floor(seconds), 60)
+    }
+}
+
+export struct NotificationRow { title: string, message: string, age: string, unread: bool }
+
+export global Alerts {
+    in-out property <[NotificationRow]> items;
+    in-out property <int> unread;
+    in-out property <bool> panel-open;
+    in-out property <bool> do-not-disturb;
+    // The banner at the top of the screen; empty means hidden.
+    in-out property <string> banner-title;
+    in-out property <string> banner-text;
+
+    callback opened();
+    callback cleared();
+    callback do-not-disturb-changed(bool);
+}
+
+export struct DashboardOption { title: string, path: string }
+
+export global Setup {
+    in-out property <bool> open;
+    // 0 network, 1 display, 2 notifications, 3 voice, 4 logs, 5 sound.
+    in-out property <int> section: 1;
+    in-out property <string> status: "Not connected";
+
+    in-out property <string> url;
+    in-out property <string> token;
+    in-out property <string> dashboard: "lovelace";
+    in-out property <[DashboardOption]> dashboards;
+
+    in-out property <bool> use-24-hour;
+    in-out property <bool> dark: true;
+    in-out property <string> seed;
+
+    in-out property <bool> browser-mod;
+    in-out property <string> browser-id;
+    in-out property <string> notify-token;
+    in-out property <int> notify-port: 8124;
+
+    in-out property <string> log-level: "info";
+    in-out property <[string]> logs;
+
+    // `connect` saves the address and token; `changed` saves everything else.
+    callback connect();
+    callback changed-setting();
+    callback send-test();
+}
+
+export global Voice {
+    // Empty when idle, or "listening", "thinking", "speaking" or "ringing".
+    in-out property <string> phase;
+    in-out property <string> heard;
+    in-out property <string> reply;
+    // A problem to show in place of the talk button's text.
+    in-out property <string> note;
+    // Whether Home Assistant uses this display as a satellite.
+    in-out property <bool> connected;
+
+    in-out property <bool> enabled: true;
+    in-out property <bool> microphone-on: true;
+    in-out property <string> wake-word: "okay_nabu";
+    in-out property <string> wake-phrase: "Okay Nabu";
+    in-out property <[DashboardOption]> wake-words;
+    in-out property <string> name;
+    in-out property <string> key;
+    in-out property <int> port: 6053;
+
+    // Sound devices by name. Empty for the system's default.
+    in-out property <string> microphone;
+    in-out property <string> speaker;
+    in-out property <[string]> microphones;
+    in-out property <[string]> speakers;
+
+    // Adding this display to Home Assistant.
+    in-out property <bool> pairing;
+    in-out property <string> pair-status;
+
+    callback tapped();
+    callback changed-setting();
+    callback pair();
+    // Looks up `microphones` and `speakers` again.
+    callback list-devices();
+}
+
+// Calls from the app's own threads into the window's thread.
+export global Backend {
+    callback refresh();
+    callback notify(string, string, string);
+    // Home Assistant changed the wake word or the volume.
+    callback voice-changed(string, float);
+}

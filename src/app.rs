@@ -1,0 +1,784 @@
+//! Connects the window to the settings, the notifications and Home Assistant.
+use crate::home_assistant::Client;
+use crate::icons::Icon;
+use crate::model::{self, Connection, Model, SWATCHES_KELVIN, SWATCHES_RGB, View};
+use crate::notifications::{Notification, NotificationStore};
+use crate::settings::Settings;
+use crate::sync::{self, Shared};
+use crate::voice::{self, Satellite};
+use crate::{
+    Agenda, Alerts, Backend, CalendarDay, CalendarEvent, Clock, DashBadge, DashGroup, DashHeading, DashTile, DashboardOption, Home, MainWindow, MaterialPalette, MaterialSchemes, NotificationRow, Player, Setup, Voice, clock,
+    logging, notification_receiver, theme,
+};
+use serde_json::{Value, json};
+use slint::{ComponentHandle, Global, Model as _, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::Duration;
+
+const BANNER_TIME: Duration = Duration::from_secs(6);
+/// Wait for more taps before sending a new temperature.
+const TEMPERATURE_DELAY: Duration = Duration::from_millis(600);
+const SAVE_DELAY: Duration = Duration::from_secs(1);
+
+struct Action {
+    settings: Settings,
+    entities: Vec<String>,
+    domain: &'static str,
+    service: String,
+    data: Value,
+    /// What the entities looked like before the screen ran ahead, in case this fails.
+    before: Vec<(String, Value)>,
+}
+
+pub struct App {
+    ui: slint::Weak<MainWindow>,
+    settings: RefCell<Settings>,
+    notifications: RefCell<NotificationStore>,
+    shared: Arc<Shared>,
+    view: RefCell<View>,
+    tiles: Rc<VecModel<DashTile>>,
+    actions: mpsc::Sender<Action>,
+    built_in_schemes: MaterialSchemes,
+    shown_minute: RefCell<String>,
+    art: RefCell<String>,
+    banner_timer: Timer,
+    temperature_timer: Timer,
+    /// The thermostat and target that `temperature_timer` will send.
+    new_temperature: RefCell<Option<(String, i32)>>,
+    save_timer: Timer,
+    clock_timer: Timer,
+    showing: Cell<bool>,
+    satellite: RefCell<Option<Satellite>>,
+}
+
+impl App {
+    /// Loads the settings, fills the window and starts all background work.
+    /// Keep the result for as long as the window is open.
+    pub fn start(ui: &MainWindow) -> Result<Rc<Self>, Box<dyn std::error::Error>> {
+        let settings = Settings::load().map_err(|error| format!("Could not read the settings: {error}"))?;
+        logging::init(&settings.log_level);
+        let notifications = NotificationStore::load().unwrap_or_else(|error| {
+            log::error!("Could not read the notification history: {error}");
+            NotificationStore::default()
+        });
+        let shared = Shared::new(ui.as_weak());
+        let app = Rc::new(Self {
+            ui: ui.as_weak(),
+            notifications: RefCell::new(notifications),
+            actions: start_actions(shared.clone()),
+            shared,
+            view: RefCell::default(),
+            tiles: Rc::default(),
+            built_in_schemes: ui.global::<crate::Theme>().get_schemes(),
+            shown_minute: RefCell::default(),
+            art: RefCell::default(),
+            banner_timer: Timer::default(),
+            temperature_timer: Timer::default(),
+            new_temperature: RefCell::default(),
+            save_timer: Timer::default(),
+            clock_timer: Timer::default(),
+            showing: Cell::new(false),
+            satellite: RefCell::default(),
+            settings: RefCell::new(settings),
+        });
+        app.show_settings(ui);
+        app.connect_callbacks(ui);
+        ui.global::<Home>().set_tiles(ModelRc::from(app.tiles.clone()));
+        ui.global::<Home>().set_dim_screen(true);
+        app.show(ui, &View::default());
+        app.refresh();
+        app.tick();
+        let weak = Rc::downgrade(&app);
+        app.clock_timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+            if let Some(app) = weak.upgrade() {
+                app.tick();
+            }
+        });
+        app.start_receiver();
+        app.start_voice();
+        sync::connect(&app.shared, app.settings.borrow().clone());
+        Ok(app)
+    }
+
+    /// Wraps a method so that a window callback can call it.
+    fn handler<A: 'static>(self: &Rc<Self>, method: fn(&Rc<Self>, &MainWindow, A)) -> impl Fn(A) + 'static {
+        let app = Rc::downgrade(self);
+        move |argument| {
+            if let Some(app) = app.upgrade()
+                && let Some(ui) = app.ui.upgrade()
+            {
+                method(&app, &ui, argument);
+            }
+        }
+    }
+
+    fn connect_callbacks(self: &Rc<Self>, ui: &MainWindow) {
+        macro_rules! on {
+            ($global:ident . $callback:ident () => $method:expr) => {{
+                let handle = self.handler::<()>($method);
+                ui.global::<$global>().$callback(move || handle(()));
+            }};
+            ($global:ident . $callback:ident ($one:ident) => $method:expr) => {
+                ui.global::<$global>().$callback(self.handler($method));
+            };
+            ($global:ident . $callback:ident ($one:ident, $two:ident) => $method:expr) => {{
+                let handle = self.handler($method);
+                ui.global::<$global>().$callback(move |$one, $two| handle(($one, $two)));
+            }};
+        }
+
+        on!(Backend.on_refresh() => |app, _, ()| app.refresh());
+        let notify = self.handler(|app, ui, notification| app.receive(ui, notification));
+        ui.global::<Backend>().on_notify(move |title, message, source| notify(Notification::new(&title, &message, &source)));
+
+        on!(Home.on_popup_opened() => |app, ui, ()| app.show_popup(ui));
+        on!(Home.on_request_switch(entity, on) => |app, _, (entity, on): (SharedString, bool)| {
+            app.act(vec![entity.into()], "light", if on { "turn_on" } else { "turn_off" }, json!({}), |state| set_on(state, on));
+        });
+        on!(Home.on_request_level(entity, level) => |app, _, (entity, level): (SharedString, f32)| {
+            app.act(vec![entity.into()], "light", "turn_on", json!({"brightness_pct": level.round() as i32}), |state| {
+                set_on(state, true);
+                state["attributes"]["brightness"] = json!((level * 2.55).round());
+            });
+        });
+        on!(Home.on_request_colour(entity, colour) => |app, _, (entity, colour): (SharedString, i32)| app.set_colour(entity.into(), colour as usize));
+        on!(Home.on_request_temperature(entity, target) => |app, _, (entity, target): (SharedString, i32)| app.set_temperature(entity.into(), target));
+        on!(Home.on_request_routine() => |app, _, ()| app.run_routine());
+        on!(Home.on_request_tile(entity) => |app, _, entity: SharedString| app.tap_tile(entity.into()));
+        on!(Home.on_brightness_changed(level) => |app, _, level: f32| {
+            app.settings.borrow_mut().device_brightness = level;
+            // A drag reports many levels; write the last one only.
+            app.save_timer.start(TimerMode::SingleShot, SAVE_DELAY, app.timer(|app| app.save()));
+        });
+
+        on!(Player.on_request_play_pause() => |app, ui, ()| {
+            let playing = ui.global::<Player>().get_playing();
+            app.media(if playing { "media_play" } else { "media_pause" }, json!({}), |state| state["state"] = if playing { "playing" } else { "paused" }.into());
+        });
+        on!(Player.on_request_next() => |app, _, ()| app.media("media_next_track", json!({}), |_| {}));
+        on!(Player.on_request_previous() => |app, _, ()| app.media("media_previous_track", json!({}), |_| {}));
+        on!(Player.on_request_seek(position) => |app, _, position: f32| {
+            app.media("media_seek", json!({"seek_position": position.round()}), |state| {
+                state["attributes"]["media_position"] = json!(position);
+                state["attributes"]["media_position_updated_at"] = clock::now().to_rfc3339().into();
+            });
+        });
+        on!(Player.on_request_volume(volume) => |app, _, volume: f32| {
+            let volume = f64::from(volume.round()) / 100.;
+            app.media("volume_set", json!({"volume_level": volume}), |state| state["attributes"]["volume_level"] = json!(volume));
+        });
+
+        on!(Alerts.on_opened() => |app, ui, ()| {
+            app.show_notifications(ui);
+            app.notifications.borrow_mut().mark_all_read();
+            ui.global::<Alerts>().set_unread(0);
+            app.save_notifications();
+        });
+        on!(Alerts.on_cleared() => |app, ui, ()| {
+            app.notifications.borrow_mut().clear();
+            app.show_notifications(ui);
+            app.save_notifications();
+        });
+        on!(Alerts.on_do_not_disturb_changed(on) => |app, _, on: bool| {
+            app.settings.borrow_mut().do_not_disturb = on;
+            app.save();
+        });
+
+        on!(Backend.on_voice_changed(wake_word, volume) => |app, ui, (wake_word, volume): (SharedString, f32)| {
+            {
+                let voice = &mut app.settings.borrow_mut().voice;
+                voice.wake_word = wake_word.into();
+                voice.volume = volume;
+            }
+            app.save();
+            app.show_voice(ui);
+        });
+        on!(Voice.on_tapped() => |app, _, ()| {
+            if let Some(satellite) = &*app.satellite.borrow() {
+                satellite.tap();
+            }
+        });
+        on!(Voice.on_list_devices() => |app, _, ()| app.list_devices());
+        on!(Voice.on_pair() => |app, ui, ()| app.pair_voice(ui));
+        on!(Voice.on_changed_setting() => |app, ui, ()| app.change_voice(ui));
+
+        on!(Setup.on_connect() => |app, ui, ()| app.connect(ui));
+        on!(Setup.on_changed_setting() => |app, ui, ()| app.change_settings(ui));
+        on!(Setup.on_send_test() => |app, ui, ()| app.receive(ui, Notification::new("Test", "Notifications work on this display.", "test")));
+    }
+
+    fn timer(self: &Rc<Self>, method: fn(&Rc<Self>)) -> impl FnMut() + 'static {
+        let app = Rc::downgrade(self);
+        move || {
+            if let Some(app) = app.upgrade() {
+                method(&app);
+            }
+        }
+    }
+
+    // Settings
+
+    fn show_settings(&self, ui: &MainWindow) {
+        let settings = self.settings.borrow();
+        let setup = ui.global::<Setup>();
+        setup.set_url(settings.home_assistant_url.as_str().into());
+        setup.set_token(settings.home_assistant_token.as_str().into());
+        setup.set_dashboard(settings.dashboard_path.as_str().into());
+        setup.set_use_24_hour(settings.use_24_hour_mode);
+        setup.set_dark(settings.dark_mode);
+        setup.set_seed(settings.theme_seed.as_str().into());
+        setup.set_browser_mod(settings.browser_mod_enabled);
+        setup.set_browser_id(settings.browser_mod_browser_id.as_str().into());
+        setup.set_notify_token(settings.notification_api_token.as_str().into());
+        setup.set_notify_port(settings.notification_port.into());
+        setup.set_log_level(settings.log_level.as_str().into());
+        ui.global::<Home>().set_screen_brightness(settings.device_brightness.clamp(5., 100.));
+        ui.global::<Alerts>().set_do_not_disturb(settings.do_not_disturb);
+        self.show_theme(ui, &settings);
+        self.show_voice(ui);
+        self.show_notifications(ui);
+    }
+
+    fn show_theme(&self, ui: &MainWindow, settings: &Settings) {
+        let schemes = theme::schemes_from_seed(&settings.theme_seed).unwrap_or_else(|| self.built_in_schemes.clone());
+        ui.global::<MaterialPalette>().set_schemes(schemes);
+    }
+
+    fn save(&self) {
+        if let Err(error) = self.settings.borrow().save() {
+            log::error!("Could not save the settings: {error}");
+            self.banner("Could not save the settings", &error.to_string());
+        }
+    }
+
+    fn connect(self: &Rc<Self>, ui: &MainWindow) {
+        let setup = ui.global::<Setup>();
+        {
+            let mut settings = self.settings.borrow_mut();
+            settings.home_assistant_url = setup.get_url().trim().trim_end_matches('/').to_owned();
+            settings.home_assistant_token = setup.get_token().trim().to_owned();
+        }
+        self.save();
+        if let Some(satellite) = &*self.satellite.borrow() {
+            satellite.change_home_assistant(self.settings.borrow().home_assistant_url.clone());
+        }
+        sync::connect(&self.shared, self.settings.borrow().clone());
+    }
+
+    /// The address and token wait for `connect`, because they may be half typed.
+    fn change_settings(self: &Rc<Self>, ui: &MainWindow) {
+        let setup = ui.global::<Setup>();
+        let before = self.settings.borrow().clone();
+        {
+            let mut settings = self.settings.borrow_mut();
+            settings.dashboard_path = setup.get_dashboard().into();
+            settings.use_24_hour_mode = setup.get_use_24_hour();
+            settings.dark_mode = setup.get_dark();
+            settings.theme_seed = setup.get_seed().into();
+            settings.browser_mod_enabled = setup.get_browser_mod();
+            settings.log_level = setup.get_log_level().into();
+        }
+        let after = self.settings.borrow().clone();
+        self.save();
+        logging::set_level(&after.log_level);
+        self.show_theme(ui, &after);
+        self.shown_minute.borrow_mut().clear();
+        self.tick();
+        if (&before.dashboard_path, before.browser_mod_enabled) != (&after.dashboard_path, after.browser_mod_enabled) {
+            sync::connect(&self.shared, after);
+        }
+    }
+
+    // Voice
+
+    fn start_voice(&self) {
+        let settings = self.settings.borrow().voice.clone();
+        if !settings.enabled {
+            return;
+        }
+        match Satellite::start(self.ui.clone(), settings, self.settings.borrow().home_assistant_url.clone(), crate::settings::data_directory()) {
+            Ok(satellite) => *self.satellite.borrow_mut() = Some(satellite),
+            Err(error) => log::error!("{error}"),
+        }
+    }
+
+    fn show_voice(&self, ui: &MainWindow) {
+        let settings = &self.settings.borrow().voice;
+        let voice = ui.global::<Voice>();
+        voice.set_enabled(settings.enabled);
+        voice.set_microphone_on(!settings.microphone_muted);
+        voice.set_wake_word(settings.wake_word.as_str().into());
+        voice.set_wake_phrase(voice::find_wake_word(&settings.wake_word).map_or("", |word| word.phrase).into());
+        voice.set_name(settings.name.as_str().into());
+        voice.set_key(settings.key.as_str().into());
+        voice.set_port(settings.port.into());
+        voice.set_microphone(settings.microphone.as_str().into());
+        voice.set_speaker(settings.speaker.as_str().into());
+        let words = voice::WAKE_WORDS.iter().map(|word| (word.phrase, word.id)).chain([("Off", "")]);
+        voice.set_wake_words(ModelRc::new(VecModel::from_iter(words.map(|(title, path)| DashboardOption { title: title.into(), path: path.into() }))));
+    }
+
+    /// Adds this display to Home Assistant, so nobody has to type the key there.
+    fn pair_voice(&self, ui: &MainWindow) {
+        let settings = self.settings.borrow().clone();
+        let voice = ui.global::<Voice>();
+        voice.set_pairing(true);
+        voice.set_pair_status("Adding this display…".into());
+        let window = self.ui.clone();
+        thread::spawn(move || {
+            let added = Client::new(&settings.home_assistant_url, &settings.home_assistant_token)
+                .and_then(|client| client.add_esphome_device(settings.voice.port, &settings.voice.key));
+            match &added {
+                Ok(()) => log::info!("Added this display to Home Assistant"),
+                Err(error) => log::error!("{error}"),
+            }
+            let _ = window.upgrade_in_event_loop(move |ui| {
+                let voice = ui.global::<Voice>();
+                voice.set_pairing(false);
+                voice.set_pair_status(added.err().unwrap_or_else(|| "Added. Waiting for Home Assistant to connect.".into()).into());
+            });
+        });
+    }
+
+    /// In its own thread, because some sound drivers answer slowly.
+    fn list_devices(&self) {
+        let window = self.ui.clone();
+        thread::spawn(move || {
+            let (microphones, speakers) = voice::sound_devices();
+            let _ = window.upgrade_in_event_loop(move |ui| {
+                let list = |names: Vec<String>| ModelRc::new(VecModel::from_iter(names.into_iter().map(SharedString::from)));
+                let voice = ui.global::<Voice>();
+                voice.set_microphones(list(microphones));
+                voice.set_speakers(list(speakers));
+            });
+        });
+    }
+
+    fn change_voice(&self, ui: &MainWindow) {
+        let voice = ui.global::<Voice>();
+        let settings = {
+            let settings = &mut self.settings.borrow_mut().voice;
+            settings.enabled = voice.get_enabled();
+            settings.microphone_muted = !voice.get_microphone_on();
+            settings.wake_word = voice.get_wake_word().into();
+            settings.microphone = voice.get_microphone().into();
+            settings.speaker = voice.get_speaker().into();
+            settings.clone()
+        };
+        self.save();
+        self.show_voice(ui);
+        if !settings.enabled {
+            drop(self.satellite.take());
+        } else if let Some(satellite) = &*self.satellite.borrow() {
+            satellite.change_settings(settings);
+            return;
+        }
+        self.start_voice();
+    }
+
+    // Notifications
+
+    fn start_receiver(&self) {
+        let (sender, receiver) = mpsc::channel::<Notification>();
+        let settings = self.settings.borrow();
+        match notification_receiver::start(settings.notification_port, settings.notification_api_token.clone(), sender) {
+            Ok(()) => log::info!("Listening for notifications on port {}", settings.notification_port),
+            Err(error) => return log::error!("{error}"),
+        }
+        let shared = self.shared.clone();
+        thread::spawn(move || {
+            for notification in receiver {
+                shared.notify(notification.title, notification.message, "home_assistant");
+            }
+        });
+    }
+
+    fn receive(self: &Rc<Self>, ui: &MainWindow, notification: Notification) {
+        log::info!("Notification from {}", notification.source);
+        if !self.settings.borrow().do_not_disturb {
+            self.banner(&notification.title, &notification.message);
+        }
+        self.notifications.borrow_mut().push(notification);
+        self.save_notifications();
+        self.show_notifications(ui);
+    }
+
+    fn save_notifications(&self) {
+        if let Err(error) = self.notifications.borrow().save() {
+            log::error!("Could not save the notification history: {error}");
+        }
+    }
+
+    fn show_notifications(&self, ui: &MainWindow) {
+        let store = self.notifications.borrow();
+        let rows: Vec<_> = store
+            .items()
+            .iter()
+            .map(|item| NotificationRow {
+                title: if item.count > 1 { format!("{} ({})", item.title, item.count) } else { item.title.clone() }.into(),
+                message: item.message.as_str().into(),
+                age: item.age_label().into(),
+                unread: !item.read,
+            })
+            .collect();
+        ui.global::<Alerts>().set_items(ModelRc::new(VecModel::from(rows)));
+        ui.global::<Alerts>().set_unread(store.unread() as i32);
+    }
+
+    fn banner(&self, title: &str, text: &str) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        ui.global::<Alerts>().set_banner_text(text.into());
+        ui.global::<Alerts>().set_banner_title(title.into());
+        let weak = self.ui.clone();
+        self.banner_timer.start(TimerMode::SingleShot, BANNER_TIME, move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<Alerts>().set_banner_title("".into());
+            }
+        });
+    }
+
+    // Actions
+
+    /// Shows the expected result at once and asks Home Assistant to make it so.
+    fn act(self: &Rc<Self>, entities: Vec<String>, domain: &'static str, service: &str, data: Value, expect: impl Fn(&mut Value)) {
+        let connected = self.shared.model().connection == Connection::Connected;
+        if entities.is_empty() || !connected {
+            self.redraw();
+            return self.banner("Home Assistant is not connected", "Nothing was changed.");
+        }
+        let mut before = Vec::new();
+        {
+            let mut model = self.shared.model();
+            for entity in &entities {
+                if let Some(state) = model.states.get_mut(entity) {
+                    before.push((entity.clone(), state.clone()));
+                    expect(state);
+                }
+            }
+        }
+        self.refresh();
+        log::info!("{domain}.{service} for {}", entities.join(", "));
+        let _ = self.actions.send(Action { settings: self.settings.borrow().clone(), entities, domain, service: service.to_owned(), data, before });
+    }
+
+    fn media(self: &Rc<Self>, service: &str, data: Value, expect: impl Fn(&mut Value)) {
+        let entity = self.view.borrow().media.entity.clone();
+        self.act(vec![entity], "media_player", service, data, expect);
+    }
+
+    fn set_colour(self: &Rc<Self>, entity: String, colour: usize) {
+        if let Some(kelvin) = SWATCHES_KELVIN.get(colour) {
+            let limit = |name, fallback| self.shared.model().states.get(&entity).and_then(|state| state["attributes"][name].as_i64()).unwrap_or(fallback);
+            let kelvin = (*kelvin).max(limit("min_color_temp_kelvin", 0)).min(limit("max_color_temp_kelvin", i64::MAX));
+            self.act(vec![entity], "light", "turn_on", json!({"color_temp_kelvin": kelvin}), |state| {
+                set_on(state, true);
+                state["attributes"]["color_mode"] = "color_temp".into();
+                state["attributes"]["color_temp_kelvin"] = kelvin.into();
+            });
+        } else if let Some(rgb) = SWATCHES_RGB.get(colour - SWATCHES_KELVIN.len()) {
+            self.act(vec![entity], "light", "turn_on", json!({"rgb_color": rgb}), |state| {
+                set_on(state, true);
+                state["attributes"]["color_mode"] = "rgb".into();
+                state["attributes"]["rgb_color"] = json!(rgb);
+            });
+        }
+    }
+
+    fn set_temperature(self: &Rc<Self>, entity: String, target: i32) {
+        if self.new_temperature.borrow().as_ref().is_some_and(|(waiting, _)| *waiting != entity) {
+            self.send_temperature();
+        }
+        *self.new_temperature.borrow_mut() = Some((entity, target));
+        self.redraw();
+        // Every tap restarts the timer, so only the final temperature goes out.
+        self.temperature_timer.start(TimerMode::SingleShot, TEMPERATURE_DELAY, self.timer(Self::send_temperature));
+    }
+
+    fn send_temperature(self: &Rc<Self>) {
+        let Some((entity, target)) = self.new_temperature.take() else { return };
+        self.act(vec![entity], "climate", "set_temperature", json!({"temperature": target}), |state| state["attributes"]["temperature"] = target.into());
+    }
+
+    /// The target to show: the one still waiting to be sent, if any.
+    fn shown_target(&self, entity: &str, target: i32) -> i32 {
+        self.new_temperature.borrow().as_ref().filter(|(waiting, _)| waiting == entity).map_or(target, |(_, new)| *new)
+    }
+
+    fn run_routine(self: &Rc<Self>) {
+        let Some((entity, _)) = self.view.borrow().routine.clone() else { return };
+        if self.shared.model().connection == Connection::Connected {
+            self.shared.model().routine_done = Some(clock::now().date_naive());
+        }
+        self.tap_tile(entity);
+    }
+
+    fn tap_tile(self: &Rc<Self>, entity: String) {
+        let Some(service) = model::action(&entity) else { return };
+        let domain = match entity.split('.').next() {
+            Some("light") => "light",
+            Some("switch") => "switch",
+            Some("input_boolean") => "input_boolean",
+            Some("fan") => "fan",
+            Some("button") => "button",
+            Some("input_button") => "input_button",
+            Some("script") => "script",
+            Some("scene") => "scene",
+            Some("media_player") => "media_player",
+            _ => return,
+        };
+        self.act(vec![entity], domain, service, json!({}), |state| {
+            if service == "toggle" {
+                let on = state["state"] == "on";
+                set_on(state, !on);
+            }
+        });
+    }
+
+    // Showing the model
+
+    fn tick(self: &Rc<Self>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let setup = ui.global::<Setup>();
+        if setup.get_open() && setup.get_section() == 4 {
+            let lines: Vec<SharedString> = logging::lines().into_iter().map(Into::into).collect();
+            if !setup.get_logs().iter().eq(lines.iter().cloned()) {
+                setup.set_logs(ModelRc::new(VecModel::from(lines)));
+            }
+        }
+        let now = clock::now();
+        let time = now.format(if self.settings.borrow().use_24_hour_mode { "%H:%M" } else { "%-I:%M" }).to_string();
+        if *self.shown_minute.borrow() == time {
+            return;
+        }
+        let clock = ui.global::<Clock>();
+        clock.set_time(time.as_str().into());
+        clock.set_weekday(now.format("%A").to_string().into());
+        clock.set_date(now.format("%B %-d").to_string().into());
+        clock.set_greeting(model::greeting(now).into());
+        *self.shown_minute.borrow_mut() = time;
+        // The next event, the alarm and the ages all depend on the time.
+        self.refresh();
+        if !ui.global::<Alerts>().get_panel_open() {
+            self.show_notifications(&ui);
+        }
+    }
+
+    /// Copies the model to the window even where the app thinks nothing changed,
+    /// because the window ran ahead of a request that did not happen.
+    fn redraw(self: &Rc<Self>) {
+        if let Some(ui) = self.ui.upgrade() {
+            let view = self.view.borrow().clone();
+            self.show(&ui, &view);
+        }
+    }
+
+    fn refresh(self: &Rc<Self>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if self.showing.replace(true) {
+            return;
+        }
+        let model = self.shared.model();
+        let view = model.view(&self.settings.borrow(), clock::now());
+        self.show_connection(&ui, &model);
+        drop(model);
+        if *self.view.borrow() != view {
+            self.show(&ui, &view);
+            *self.view.borrow_mut() = view;
+        }
+        self.show_popup(&ui);
+        self.showing.set(false);
+    }
+
+    fn show_connection(&self, ui: &MainWindow, model: &Model) {
+        let (note, status) = match &model.connection {
+            Connection::NotSetUp => ("Home Assistant is not set up", "Enter the address and a token to connect.".to_owned()),
+            Connection::Connecting => ("Connecting…", "Connecting…".to_owned()),
+            Connection::Connected => ("", "Connected".to_owned()),
+            Connection::Failed(error) => ("Home Assistant is offline", error.clone()),
+        };
+        ui.global::<Home>().set_connection_note(note.into());
+        let setup = ui.global::<Setup>();
+        setup.set_status(status.into());
+        let options: Vec<_> = model.dashboards.iter().map(|(title, path)| DashboardOption { title: title.into(), path: path.into() }).collect();
+        if !setup.get_dashboards().iter().eq(options.iter().cloned()) {
+            setup.set_dashboards(ModelRc::new(VecModel::from(options)));
+        }
+    }
+
+    fn show(self: &Rc<Self>, ui: &MainWindow, view: &View) {
+        let home = ui.global::<Home>();
+        home.set_light_entity(view.light.entity.as_str().into());
+        home.set_light_name(view.light.name.as_str().into());
+        home.set_light_available(view.light.available);
+        home.set_lights_on(view.light.on);
+        home.set_lights_level(view.light.level);
+        home.set_climate_entity(view.climate.entity.as_str().into());
+        home.set_climate_available(view.climate.available);
+        home.set_target_temperature(self.shown_target(&view.climate.entity, view.climate.target));
+        home.set_target_minimum(view.climate.minimum);
+        home.set_target_maximum(view.climate.maximum);
+        home.set_climate_status(view.climate.status.as_str().into());
+        home.set_routine_available(view.routine.is_some());
+        home.set_routine_name(view.routine.as_ref().map_or("Morning routine", |(_, name)| name).into());
+        home.set_routine_done(view.routine_done);
+        let layout = &view.layout;
+        home.set_tiles_height(layout.height);
+        home.set_groups(rows(&layout.groups, |group| DashGroup { x: group.x, y: group.y, width: group.width, height: group.height }));
+        home.set_headings(rows(&layout.headings, |heading| DashHeading { text: heading.text.as_str().into(), x: heading.x, y: heading.y, width: heading.width }));
+        home.set_badges(rows(&view.badges, |badge| {
+            let (glyph, glyph_font) = glyph(badge.icon);
+            DashBadge { glyph, glyph_font, text: badge.text.as_str().into(), on: badge.on }
+        }));
+        self.show_tiles(view);
+
+        let agenda = ui.global::<Agenda>();
+        agenda.set_weather(view.agenda.weather.as_str().into());
+        agenda.set_sunny(view.agenda.sunny);
+        agenda.set_alarm(view.agenda.alarm.as_str().into());
+        agenda.set_next_time(view.agenda.next_time.as_str().into());
+        agenda.set_next_title(view.agenda.next_title.as_str().into());
+        agenda.set_next_detail(view.agenda.next_detail.as_str().into());
+        agenda.set_glance(view.agenda.glance.as_str().into());
+
+        let player = Player::get(ui);
+        let media = &view.media;
+        player.set_available(media.available);
+        player.set_playing(media.playing);
+        player.set_title(media.title.as_str().into());
+        player.set_artist(media.artist.as_str().into());
+        player.set_playlist(media.playlist.as_str().into());
+        player.set_room(media.room.as_str().into());
+        player.set_length(media.length.max(1.));
+        player.set_volume(media.volume);
+        // The window counts the seconds itself; correct it only when it is off.
+        if (player.get_position() - media.position).abs() > 2. {
+            player.set_position(media.position);
+        }
+        self.show_art(ui, &media.picture);
+    }
+
+    /// Updates tiles in place. Replacing the whole list would interrupt a drag on one of them.
+    fn show_tiles(&self, view: &View) {
+        let shown = self.view.borrow();
+        for (index, tile) in view.layout.tiles.iter().enumerate() {
+            // Keep the days that are there already, so a finger on one of them stays valid.
+            let same = shown.layout.tiles.get(index).is_some_and(|old| old.days == tile.days);
+            let days = self.tiles.row_data(index).filter(|_| same).map(|row| row.days).unwrap_or_else(|| {
+                rows(&tile.days, |day| CalendarDay {
+                    title: day.title.as_str().into(),
+                    weekday: day.weekday.as_str().into(),
+                    number: day.number.as_str().into(),
+                    month: day.month.as_str().into(),
+                    events: rows(&day.events, |event| CalendarEvent { title: event.title.as_str().into(), detail: event.detail.as_str().into(), calendar: event.calendar, over: event.over }),
+                })
+            });
+            let (glyph, glyph_font) = glyph(tile.icon);
+            let row = DashTile {
+                kind: tile.kind.into(),
+                x: tile.x,
+                y: tile.y,
+                width: tile.width,
+                height: tile.height,
+                entity: tile.entity.as_str().into(),
+                title: tile.title.as_str().into(),
+                status: tile.status.as_str().into(),
+                glyph,
+                glyph_font,
+                on: tile.on,
+                level: tile.level,
+                clickable: tile.clickable,
+                target: self.shown_target(&tile.entity, tile.target),
+                minimum: tile.minimum,
+                maximum: tile.maximum,
+                days,
+            };
+            if index < self.tiles.row_count() {
+                self.tiles.set_row_data(index, row);
+            } else {
+                self.tiles.push(row);
+            }
+        }
+        while self.tiles.row_count() > view.layout.tiles.len() {
+            self.tiles.remove(self.tiles.row_count() - 1);
+        }
+    }
+
+    fn show_popup(&self, ui: &MainWindow) {
+        let home = ui.global::<Home>();
+        let light = self.shared.model().light(&home.get_popup_entity());
+        home.set_popup_on(light.on);
+        home.set_popup_level(light.level);
+        home.set_popup_colour(light.colour);
+        home.set_popup_has_temperature(light.has_temperature);
+        home.set_popup_has_colour(light.has_colour);
+    }
+
+    fn show_art(&self, ui: &MainWindow, picture: &str) {
+        if *self.art.borrow() == picture {
+            return;
+        }
+        *self.art.borrow_mut() = picture.to_owned();
+        ui.global::<Player>().set_has_art(false);
+        if picture.is_empty() {
+            return;
+        }
+        let (settings, picture, window) = (self.settings.borrow().clone(), picture.to_owned(), self.ui.clone());
+        thread::spawn(move || {
+            let decoded = Client::new(&settings.home_assistant_url, &settings.home_assistant_token)
+                .and_then(|client| client.image(&picture))
+                .and_then(|bytes| image::load_from_memory(&bytes).map_err(|error| format!("Could not read album art: {error}")));
+            match decoded {
+                Ok(art) => {
+                    // The card is 428 pixels high; anything larger only costs memory.
+                    let art = art.thumbnail(640, 640).into_rgba8();
+                    let pixels = SharedPixelBuffer::clone_from_slice(art.as_raw(), art.width(), art.height());
+                    let _ = window.upgrade_in_event_loop(move |ui| {
+                        ui.global::<Player>().set_art(slint::Image::from_rgba8(pixels));
+                        ui.global::<Player>().set_has_art(true);
+                    });
+                }
+                Err(error) => log::warn!("{error}"),
+            }
+        });
+    }
+}
+
+fn rows<T, R: Clone + 'static>(items: &[T], row: impl Fn(&T) -> R) -> ModelRc<R> {
+    ModelRc::new(VecModel::from_iter(items.iter().map(row)))
+}
+
+/// The icon's character and font, or two empty texts.
+fn glyph(icon: Option<Icon>) -> (SharedString, SharedString) {
+    icon.map(|icon| (icon.glyph.into(), icon.font.into())).unwrap_or_default()
+}
+
+fn set_on(state: &mut Value, on: bool) {
+    state["state"] = if on { "on" } else { "off" }.into();
+}
+
+/// Runs actions one after another, so quick taps arrive in order.
+fn start_actions(shared: Arc<Shared>) -> mpsc::Sender<Action> {
+    let (sender, receiver) = mpsc::channel::<Action>();
+    thread::spawn(move || {
+        for mut action in receiver {
+            action.data["entity_id"] = json!(action.entities);
+            let result = Client::new(&action.settings.home_assistant_url, &action.settings.home_assistant_token)
+                .and_then(|client| client.call_service(action.domain, &action.service, &action.data));
+            if let Err(error) = result {
+                log::error!("{error}");
+                let mut model = shared.model();
+                model.states.extend(action.before);
+                if matches!(action.domain, "script" | "scene") {
+                    model.routine_done = None;
+                }
+                drop(model);
+                shared.refresh();
+                shared.notify("That did not work".into(), error, "rosebush");
+            }
+        }
+    });
+    sender
+}

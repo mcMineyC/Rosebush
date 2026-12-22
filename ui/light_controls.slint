@@ -1,0 +1,86 @@
+import { MaterialPalette, Icon, TonalIconButton, StateLayerArea } from "@material";
+import { Label } from "tiles.slint";
+import { Home } from "state.slint";
+import { AppIcons } from "icons.slint";
+import { Theme } from "theme.slint";
+
+component Swatch inherits Rectangle {
+    in property <bool> selected;
+    in property <string> name;
+    callback clicked;
+    width: 112px;
+    height: 72px;
+    border-radius: Theme.corner-xl;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    StateLayerArea { width: 100%; height: 100%; border_radius: root.border-radius; color: #000000; clicked => { root.clicked(); } }
+    if root.selected: Icon { width: 28px; source: AppIcons.check; colorize: #1d1b20; }
+}
+
+// Opened by holding a light tile.
+export component LightControls inherits Rectangle {
+    background: MaterialPalette.background_modal;
+    TouchArea { clicked => { Home.show-light-controls = false; } }
+
+    Rectangle {
+        width: 880px; height: 520px;
+        border-radius: Theme.corner-tile;
+        background: MaterialPalette.surface_container;
+        TouchArea { }
+
+        Label { x: 32px; y: 28px; width: 740px; text: Home.popup-name; size: 28px; weight: Theme.medium; }
+        TonalIconButton { x: 796px; y: 24px; width: 56px; height: 56px; icon: AppIcons.close; accessible-label: "Close"; clicked => { Home.show-light-controls = false; } }
+
+        bar := Rectangle {
+            x: 104px; y: 108px; width: 150px; height: 360px;
+            border-radius: 48px;
+            clip: true;
+            background: MaterialPalette.surface_container_highest;
+            property <float> drag-level;
+            property <float> shown: touch.pressed ? self.drag-level : Home.popup-on ? Home.popup-level : 0;
+            accessible-role: slider;
+            accessible-label: "Brightness";
+            accessible-value: round(self.shown);
+            accessible-value-minimum: 0;
+            accessible-value-maximum: 100;
+            Rectangle {
+                height: parent.height * bar.shown / 100;
+                y: parent.height - self.height;
+                background: MaterialPalette.tertiary_container;
+            }
+            Icon { y: 32px; width: 32px; source: AppIcons.lightbulb; }
+            Label { y: 304px; text: bar.shown > 0 ? round(bar.shown) + "%" : "Off"; size: 24px; weight: Theme.medium; }
+            touch := TouchArea {
+                // Sliding to the very bottom switches the light off.
+                function follow() {
+                    bar.drag-level = self.mouse-y < self.height - 4px ? clamp(round((1 - self.mouse-y / self.height) * 100), 1, 100) : 0;
+                }
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down { self.follow(); }
+                    if e.kind == PointerEventKind.up {
+                        if bar.drag-level > 0 { Home.set-level(Home.popup-entity, bar.drag-level); }
+                        else { Home.switch-light(Home.popup-entity, false); }
+                    }
+                }
+                moved => { self.follow(); }
+            }
+        }
+
+        if Home.popup-has-temperature: Label { x: 424px; y: 108px; text: "Temperature"; size: 18px; }
+        for s[i] in [{ n: "Warm", c: #ffd861 }, { n: "Soft", c: #ffeba4 }, { n: "Cool", c: #f4f7f6 }]: Rectangle {
+            visible: Home.popup-has-temperature;
+            x: 424px + i * 128px; y: 140px; width: 112px; height: 100px;
+            Swatch { y: 0; name: s.n; background: s.c; selected: Home.popup-colour == i; clicked => { Home.set-colour(Home.popup-entity, i); } }
+            Label { y: 78px; text: s.n; size: 16px; }
+        }
+        if Home.popup-has-colour: Label { x: 424px; y: 268px; text: "Color"; size: 18px; }
+        for s[i] in [{ n: "Blue", c: #b8c7ff }, { n: "Lavender", c: #d5b7ff }, { n: "Rose", c: #ffb6c7 }, { n: "Mint", c: #afe0cc }, { n: "Peach", c: #ffc39f }, { n: "Yellow", c: #f9dc9b }]: Swatch {
+            visible: Home.popup-has-colour;
+            x: 424px + mod(i, 3) * 128px; y: 300px + floor(i / 3) * 88px;
+            name: s.n; background: s.c; selected: Home.popup-colour == i + 3;
+            clicked => { Home.set-colour(Home.popup-entity, i + 3); }
+        }
+    }
+}

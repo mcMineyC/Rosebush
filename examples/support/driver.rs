@@ -1,0 +1,101 @@
+//! Plays a list of steps against a real window: touches, checks and pictures.
+use rosebush::MainWindow;
+use slint::platform::{PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, SharedString, Timer};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+pub enum Step {
+    /// Wait this many milliseconds, then run.
+    After(u64, Box<dyn Fn(&MainWindow)>),
+    /// Wait until this holds. Fails after 10 seconds.
+    Until(&'static str, Box<dyn Fn(&MainWindow) -> bool>),
+}
+
+pub fn act(run: impl Fn(&MainWindow) + 'static) -> Step {
+    Step::After(150, Box::new(run))
+}
+pub fn after(milliseconds: u64, run: impl Fn(&MainWindow) + 'static) -> Step {
+    Step::After(milliseconds, Box::new(run))
+}
+#[allow(dead_code)]
+pub fn until(what: &'static str, holds: impl Fn(&MainWindow) -> bool + 'static) -> Step {
+    Step::Until(what, Box::new(holds))
+}
+
+fn at(x: f32, y: f32) -> LogicalPosition {
+    LogicalPosition::new(x, y)
+}
+pub fn down(ui: &MainWindow, x: f32, y: f32) {
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(x, y) });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position: at(x, y), button: PointerEventButton::Left });
+}
+#[allow(dead_code)]
+pub fn mv(ui: &MainWindow, x: f32, y: f32) {
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(x, y) });
+}
+pub fn up(ui: &MainWindow, x: f32, y: f32) {
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position: at(x, y), button: PointerEventButton::Left });
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+}
+pub fn tap(ui: &MainWindow, x: f32, y: f32) {
+    down(ui, x, y);
+    up(ui, x, y);
+}
+#[allow(dead_code)]
+pub fn type_text(ui: &MainWindow, text: &str) {
+    for letter in text.chars() {
+        let text = SharedString::from(letter);
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text });
+    }
+}
+
+/// The folder from the command line, created if needed.
+pub fn output_folder() -> PathBuf {
+    let folder = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "screenshots".into()));
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+pub fn shot(folder: &Path, name: &str) -> Step {
+    let file = folder.join(format!("{name}.png"));
+    after(900, move |ui| {
+        let picture = ui.window().take_snapshot().unwrap();
+        image::save_buffer(&file, picture.as_bytes(), picture.width(), picture.height(), image::ColorType::Rgba8).unwrap();
+    })
+}
+
+pub fn play(ui: &MainWindow, steps: Vec<Step>) {
+    fn arm(steps: Rc<Vec<Step>>, index: usize, since: Instant, ui: slint::Weak<MainWindow>) {
+        let wait = match steps.get(index) {
+            Some(Step::After(milliseconds, _)) => *milliseconds,
+            Some(Step::Until(..)) => 50,
+            None => {
+                println!("all checks passed");
+                return slint::quit_event_loop().unwrap();
+            }
+        };
+        Timer::single_shot(Duration::from_millis(wait), move || {
+            let window = ui.upgrade().unwrap();
+            let next = match &steps[index] {
+                Step::After(_, run) => {
+                    run(&window);
+                    index + 1
+                }
+                Step::Until(what, holds) if !holds(&window) => {
+                    assert!(since.elapsed() < Duration::from_secs(10), "timed out: {what}");
+                    index
+                }
+                Step::Until(..) => index + 1,
+            };
+            let since = if next == index { since } else { Instant::now() };
+            arm(steps, next, since, ui);
+        });
+    }
+    ui.set_window_title("AUTOMATED TEST - do not type or click here".into());
+    ui.show().unwrap();
+    arm(Rc::new(steps), 0, Instant::now(), ui.as_weak());
+    slint::run_event_loop().unwrap();
+}

@@ -1,0 +1,106 @@
+# Rosebush
+
+A Nest Hub style smart display for a Raspberry Pi 3B+ and a 1024 × 600 HDMI touch screen.
+Built with [Slint](https://slint.dev) and its [Material 3 components](https://material.slint.dev).
+
+![Home control](docs/home-control.png)
+
+## Try it on your computer
+
+    cargo run
+
+Needs a current Rust (`rustup update`).
+
+- Drag across a light or brightness card to set the level.
+- Tap the light card to switch it on or off.
+- Hold the light card for colour and temperature.
+
+## Connect Home Assistant
+
+Open Settings, Network and enter the address and a long-lived access token
+(in Home Assistant: your profile, Security). Or, without typing on the display:
+
+    cargo run -- configure
+
+Settings are kept in `~/.local/share/rosebush/settings.json`, readable only by you. Rosebush picks
+the light, thermostat, player and so on by itself; name others under `entities` in that file.
+
+Home control shows the dashboard chosen in Settings, Network, and nothing else. Each section is one group.
+Two `custom:material-slider-card` in a section share one place. Icons come from the card, then the entity,
+then Home Assistant's own rules; `mdi:` and Material Symbols (`m3of:` and the like) are built in.
+
+## Voice
+
+Rosebush is an ESPHome voice satellite, like
+[linux-voice-assistant](https://github.com/OHF-Voice/linux-voice-assistant). Home Assistant needs a
+working Assist pipeline with speech-to-text and text-to-speech.
+
+1. On the display, open Settings, Voice and tap "Add to Home Assistant". The access token must belong to
+   an administrator.
+2. Or by hand: in Home Assistant, open Settings, Devices & services, add the discovered ESPHome device
+   "Rosebush" (or ESPHome with this device's address and port 6053) and enter the key from the same page.
+3. Say the wake word or tap the talk button. Tap the card to stop.
+
+Wake words are detected on the device; sound goes to Home Assistant only after one, or after a tap.
+Replies, announcements, timers, follow-up questions and a media player work too. There is no echo
+cancellation, so the wake word is hard to hear over loud music from the same speaker.
+
+To use a microphone or speaker other than the default, open Settings, Sound.
+
+## Notifications
+
+`custom_components/nesthub_notify` is an integration for Home Assistant. Copy it into Home Assistant's
+`custom_components` folder, restart, and add NestHub Notify with the port and token from Settings, Notifications.
+
+## Put it on the Pi
+
+Needs 64-bit Raspberry Pi OS Lite (Bookworm or newer) with SSH on. Build `dist/rosebush` first, as described below.
+Voice needs a USB microphone and a speaker.
+
+    scripts/deploy.sh pi@raspberrypi.local
+
+It runs full screen without a desktop and starts at boot.
+
+- Enter the Home Assistant token over SSH: `rosebush configure`, then `sudo systemctl restart rosebush`
+- List sound devices: `arecord -l` and `aplay -l`
+- Ports to allow: 6053 (voice) and 8124 (notifications)
+- Logs: `journalctl -u rosebush -f`
+- Get the text console back: `sudo systemctl disable --now rosebush && sudo systemctl start getty@tty1`
+- Wrong resolution: add `video=HDMI-A-1:1024x600M@60` to the single line in `/boot/firmware/cmdline.txt`, then reboot.
+- Black screen or graphics errors: change `linuxkms-femtovg` to `linuxkms-software` in
+  `/etc/systemd/system/rosebush.service`, then run `sudo systemctl daemon-reload && sudo systemctl restart rosebush`.
+
+## Rebuild for the Pi
+
+On any 64-bit ARM Debian or Raspberry Pi OS machine:
+
+    sudo apt install build-essential pkg-config libgbm-dev libinput-dev libudev-dev libxkbcommon-dev libfontconfig-dev libasound2-dev
+    cargo build --release --no-default-features --features kiosk
+    cp target/release/rosebush dist/
+
+A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
+
+## Where things are
+
+- `ui/state.slint`: all shared values. `src/app.rs` fills them in.
+- `src/home_assistant.rs`, `src/sync.rs`, `src/model.rs`: the connection to Home Assistant and what the screen shows of it.
+- `src/voice/`: the voice satellite. Sounds and wake words are in `assets/voice/`, with their licences.
+- `ui/calendar.slint`: the calendar card.
+- `src/icons.rs`, `assets/icons/`: icon names and fonts, with the licence.
+- `ui/tiles.slint`: the full-card slider, climate and other tiles.
+- `ui/pages/`: one file per tab.
+- `ui/theme.slint`: colours, matching the Figma file.
+- `material-1.1.0/`: the Material library, unmodified.
+
+## Tests
+
+These open a window and touch it by themselves. Leave it alone meanwhile.
+
+    cargo test
+    cargo run --example ui_check -- screenshots
+    cargo run --example e2e_check -- screenshots
+    PYTHON=<python with aioesphomeapi> cargo run --example voice_check -- screenshots
+
+- `ui_check` uses sample data, `e2e_check` a stand-in Home Assistant.
+- `voice_check` uses Home Assistant's own ESPHome library as the other side. It needs macOS, ffmpeg and
+  [BlackHole 2ch](https://existential.audio/blackhole/).
