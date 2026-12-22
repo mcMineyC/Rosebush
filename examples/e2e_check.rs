@@ -6,7 +6,7 @@ mod driver;
 mod service;
 #[path = "support/mock.rs"]
 mod mock;
-use driver::{act, after, down, mv, play, shot, tap, type_text, until, up};
+use driver::{act, after, down, mv, pinch, play, shot, tap, type_text, until, up};
 use mock::{Mock, TOKEN};
 use rosebud::{Agenda, Alerts, Clock, Home, Planner, Player, Setup, Voice, settings::Settings};
 use serde_json::json;
@@ -289,6 +289,18 @@ fn main() {
         until("yesterday", |ui| planned(ui, "Dentist")),
         act(|ui| assert!(ui.global::<Planner>().get_blocks().iter().any(|block| block.event.title == "Dentist" && block.event.over))),
         shot("10c-calendar-yesterday"),
+        // Two fingers zoom, and 10 AM stays between them.
+        act(|ui| pinch(ui, 600., (188., 288.), (138., 338.))),
+        act(|ui| {
+            let hour = ui.global::<Planner>().get_hour_height();
+            assert!((100. ..=125.).contains(&hour), "twice as far apart, about twice the height: {hour}");
+        }),
+        shot("10c-calendar-zoomed-in"),
+        act(|ui| pinch(ui, 600., (100., 580.), (330., 350.))),
+        act(|ui| assert_eq!(ui.global::<Planner>().get_hour_height(), 40., "not smaller than that")),
+        shot("10c-calendar-zoomed-out"),
+        // Back to the usual height for the steps that follow.
+        act(|ui| ui.global::<Planner>().set_hour_height(60.)),
         act(|ui| tap(ui, 538., 44.)),
         act(|ui| assert!(ui.global::<Planner>().get_shows_today(), "back to today")),
         act(|ui| tap(ui, 866., 44.)),

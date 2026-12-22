@@ -31,8 +31,7 @@ name. Commit `f126bf0` holds two features because this was missed once.
 - Merge `listen-at-wake-word` into `main`.
 - Transcription quality. The pipeline in use runs faster-whisper `base.en` without a GPU. `small.en` with
   int8 or an initial prompt with the names of rooms and devices may help; neither has been tried.
-- Asked about, not requested: pinch to zoom the hours in the calendar. The height of an hour is fixed
-  (`hour` in `HourGrid`, `ui/planner.slint`).
+- Try pinch to zoom in the calendar with real fingers. It is tested with simulated touches only.
 
 ## Good to know
 

@@ -106,7 +106,7 @@ component HourGrid {
     // The heading of a column shows its day in full.
     in property <bool> headings;
     property <length> gutter: 64px;
-    property <length> hour: 60px;
+    property <length> hour: Planner.hour-height;
     property <length> column-width: (root.width - root.gutter) / max(1, Planner.days.length);
     property <length> heading-height: root.headings ? 68px : 0px;
     property <length> all-day-height: Planner.all-day-rows > 0 ? Planner.all-day-rows * 20px + 6px : 0px;
@@ -130,34 +130,49 @@ component HourGrid {
         border-radius: 24px;
         clip: true;
         background: MaterialPalette.surface_container_low;
-        list := Flickable {
-            width: 100%; height: 100%;
-            content-width: self.width;
-            content-height: 24 * root.hour;
+        // Two fingers change the height of an hour. The time between them stays between them.
+        ScaleRotateGestureHandler {
+            property <length> hour-before;
+            property <float> held;
+            started => {
+                self.hour-before = root.hour;
+                self.held = (self.center.y - list.content-y) / root.hour;
+            }
+            updated => {
+                // Slint multiplies steps that are meant to be added up, so `scale` is e to the power of their sum.
+                Planner.hour-height = clamp(self.hour-before * (1 + self.scale.ln()), 40px, 240px);
+                list.content-y = clamp(self.center.y - self.held * root.hour, list.height - 24 * root.hour, 0px);
+            }
 
-            for label[i] in Planner.hours: Rectangle {
-                x: 0; y: i * root.hour; width: list.width; height: 1px;
-                background: i == 0 ? transparent : MaterialPalette.outline_variant.with-alpha(50%);
-                Label { x: 0; y: 6px; width: root.gutter - 8px; horizontal-alignment: right; text: label; size: 14px; color: MaterialPalette.on_surface_variant; }
-            }
-            for day[i] in Planner.days: Rectangle {
-                x: root.gutter + i * root.column-width; y: 0; width: 1px; height: 24 * root.hour;
-                background: MaterialPalette.outline_variant.with-alpha(50%);
-            }
-            for block in Planner.blocks: HourBlock {
-                property <length> lane-width: (root.column-width - 5px) / max(1, block.lanes);
-                x: root.gutter + block.column * root.column-width + 3px + block.lane * self.lane-width;
-                y: block.start / 60 * root.hour + 1px;
-                width: self.lane-width - 2px;
-                height: block.length / 60 * root.hour - 2px;
-                block: block;
-            }
-            // The time now.
-            if Planner.now-column >= 0: Rectangle {
-                x: root.gutter + Planner.now-column * root.column-width; y: Planner.now / 60 * root.hour - 1px;
-                width: root.column-width; height: 2px;
-                background: MaterialPalette.error;
-                Rectangle { x: -5px; y: -4px; width: 10px; height: 10px; border-radius: 5px; background: MaterialPalette.error; }
+            list := Flickable {
+                width: 100%; height: 100%;
+                content-width: self.width;
+                content-height: 24 * root.hour;
+
+                for label[i] in Planner.hours: Rectangle {
+                    x: 0; y: i * root.hour; width: list.width; height: 1px;
+                    background: i == 0 ? transparent : MaterialPalette.outline_variant.with-alpha(50%);
+                    Label { x: 0; y: 6px; width: root.gutter - 8px; horizontal-alignment: right; text: label; size: 14px; color: MaterialPalette.on_surface_variant; }
+                }
+                for day[i] in Planner.days: Rectangle {
+                    x: root.gutter + i * root.column-width; y: 0; width: 1px; height: 24 * root.hour;
+                    background: MaterialPalette.outline_variant.with-alpha(50%);
+                }
+                for block in Planner.blocks: HourBlock {
+                    property <length> lane-width: (root.column-width - 5px) / max(1, block.lanes);
+                    x: root.gutter + block.column * root.column-width + 3px + block.lane * self.lane-width;
+                    y: block.start / 60 * root.hour + 1px;
+                    width: self.lane-width - 2px;
+                    height: block.length / 60 * root.hour - 2px;
+                    block: block;
+                }
+                // The time now.
+                if Planner.now-column >= 0: Rectangle {
+                    x: root.gutter + Planner.now-column * root.column-width; y: Planner.now / 60 * root.hour - 1px;
+                    width: root.column-width; height: 2px;
+                    background: MaterialPalette.error;
+                    Rectangle { x: -5px; y: -4px; width: 10px; height: 10px; border-radius: 5px; background: MaterialPalette.error; }
+                }
             }
         }
     }

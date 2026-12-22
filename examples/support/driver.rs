@@ -1,4 +1,7 @@
 //! Plays a list of steps against a real window: touches, checks and pictures.
+use i_slint_core::input::TouchPhase;
+use i_slint_core::lengths::LogicalPoint;
+use i_slint_core::platform::InternalEvent;
 use rosebud::MainWindow;
 use slint::platform::{PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, LogicalPosition, SharedString, Timer};
@@ -50,6 +53,26 @@ pub fn type_text(ui: &MainWindow, text: &str) {
         ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         ui.window().dispatch_event(WindowEvent::KeyReleased { text });
     }
+}
+
+/// One of several fingers, as the display's own touch screen reports it.
+#[allow(dead_code)]
+pub fn finger(ui: &MainWindow, id: i32, phase: TouchPhase, x: f32, y: f32) {
+    let touch = InternalEvent::Touch { id, position: LogicalPoint::new(x, y), phase, event_time: None, history: Default::default() };
+    ui.window().dispatch_event(WindowEvent::internal(touch));
+}
+/// Two fingers move along the same line, up and down, from one pair of heights to another.
+#[allow(dead_code)]
+pub fn pinch(ui: &MainWindow, x: f32, from: (f32, f32), to: (f32, f32)) {
+    finger(ui, 0, TouchPhase::Started, x, from.0);
+    finger(ui, 1, TouchPhase::Started, x, from.1);
+    for step in 1..=60 {
+        let part = step as f32 / 60.;
+        finger(ui, 0, TouchPhase::Moved, x, from.0 + (to.0 - from.0) * part);
+        finger(ui, 1, TouchPhase::Moved, x, from.1 + (to.1 - from.1) * part);
+    }
+    finger(ui, 1, TouchPhase::Ended, x, to.1);
+    finger(ui, 0, TouchPhase::Ended, x, to.0);
 }
 
 /// The folder from the command line, created if needed.

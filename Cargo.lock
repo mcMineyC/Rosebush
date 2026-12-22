@@ -4432,6 +4432,7 @@ name = "rosebud"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "i-slint-core",
  "image",
  "log",
  "material-colors",
