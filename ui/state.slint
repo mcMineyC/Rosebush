@@ -292,7 +292,7 @@ export struct DashboardOption { title: string, path: string }
 
 export global Setup {
     in-out property <bool> open;
-    // 0 network, 1 display, 2 notifications, 3 voice, 4 logs, 5 sound, 6 keyboard.
+    // 0 network, 1 display, 2 notifications, 3 voice, 4 logs, 5 sound, 6 keyboard, 7 apps.
     in-out property <int> section: 1;
     in-out property <string> status: "Not connected";
 
@@ -329,6 +329,8 @@ export global Voice {
     in-out property <string> reply;
     // A problem to show in place of the talk button's text.
     in-out property <string> note;
+    // An app listens, not the assistant.
+    in-out property <bool> dictating;
     // Whether Home Assistant uses this display as a satellite.
     in-out property <bool> connected;
 
@@ -379,6 +381,82 @@ export global Keyboard {
     // Types into the field that has the focus.
     callback key(text: string);
     callback paste();
+}
+
+// One part of an app's view, with the place that `src/layout.rs` worked out for it.
+export struct AppNode {
+    // "box", "divider", "text", "glyph", "image", "button", "icon-button", "switch", "slider", "text-field", "pill",
+    // "tile", "level-tile", "list-item", "progress" or "circle".
+    kind: string,
+    id: string,
+    x: length, y: length, width: length, height: length,
+    text: string, detail: string,
+    glyph: string, glyph-font: string, picture: image,
+    style: string, align: string,
+    // Roles in the colour scheme. Empty for the usual ones.
+    fill: string, color: string,
+    size: length, weight: int,
+    value: float, minimum: float, maximum: float,
+    on: bool, enabled: bool,
+}
+
+// What an app shows in one place: parts, a component from its own Slint files, or a message.
+export struct AppView {
+    app: string,
+    // "main" or the id of a widget.
+    view: string,
+    nodes: [AppNode],
+    nodes-height: length,
+    embedded: bool,
+    component: component-factory,
+    message: string,
+}
+
+export struct AppWidget { x: length, y: length, width: length, title: string, content: AppView }
+
+export struct AppEntry {
+    id: string, name: string, version: string, description: string,
+    icon: image,
+    // "needs-review", "running", "stopped", "crashed" or "unsupported", and the same in words.
+    status: string, status-text: string,
+    permissions: [string],
+    widgets: int, show-widgets: bool,
+}
+
+export struct AppDialog {
+    open: bool, app: string, title: string, text: string, buttons: [string],
+    has-field: bool, label: string, value: string, password: bool,
+}
+
+export global Apps {
+    in-out property <[AppEntry]> items;
+    // The app on the Apps page. Its id is empty while the icons are there.
+    in-out property <AppEntry> current;
+    in-out property <AppView> screen;
+    in-out property <bool> full-screen;
+    in-out property <[AppWidget]> widgets;
+    in-out property <length> widgets-height;
+    in-out property <AppDialog> dialog;
+    // The app whose details are open in Settings, or empty.
+    in-out property <string> details;
+
+    // Which of the two places where apps can be are on the screen.
+    in-out property <bool> on-page;
+    in-out property <bool> on-home: true;
+    callback moved();
+
+    callback open(app: string);
+    callback leave();
+    // "allow", "start", "stop", "uninstall", "show-widgets" or "hide-widgets".
+    callback command(app: string, command: string);
+    callback answer(button: string, text: string);
+
+    // What someone did to a part of a view.
+    callback tapped(app: string, view: string, id: string);
+    callback switched(app: string, view: string, id: string, on: bool);
+    callback leveled(app: string, view: string, id: string, value: float);
+    callback chosen(app: string, view: string, id: string, option: string);
+    callback typing(app: string, view: string, id: string);
 }
 
 // Calls from the app's own threads into the window's thread.

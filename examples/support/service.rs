@@ -12,6 +12,15 @@ impl Service {
     }
 }
 
+#[allow(dead_code)]
+impl Service {
+    /// Ends it the way systemd does.
+    pub fn end(mut self) {
+        assert!(Command::new("kill").arg(self.0.id().to_string()).status().unwrap().success());
+        assert!(self.0.wait().unwrap().success());
+    }
+}
+
 impl Drop for Service {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -23,5 +32,6 @@ impl Drop for Service {
 pub fn run_if_asked() {
     if std::env::args().nth(1).as_deref() == Some(ASKED) {
         rosebush::run().unwrap();
+        std::process::exit(0);
     }
 }

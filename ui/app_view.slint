@@ -1,0 +1,261 @@
+// Draws the views of apps with the same parts as the rest of Rosebud.
+import { MaterialPalette, StateLayerArea, Switch, Slider, TextField, LinearProgressIndicator, CircularProgressIndicator, TonalIconButton, TextButton, FilledButton } from "@material";
+import { Label, Glyph, Tile, SliderTile } from "tiles.slint";
+import { Apps, AppNode, AppView, AppEntry } from "state.slint";
+import { AppIcons } from "icons.slint";
+import { Theme } from "theme.slint";
+
+// The colours that apps can name, so that they follow the theme.
+global Roles {
+    public pure function find(role: string, usual: color) -> color {
+        role == "" ? usual
+        : role == "primary" ? MaterialPalette.primary
+        : role == "on-primary" ? MaterialPalette.on_primary
+        : role == "primary-container" ? MaterialPalette.primary_container
+        : role == "on-primary-container" ? MaterialPalette.on_primary_container
+        : role == "secondary" ? MaterialPalette.secondary
+        : role == "on-secondary" ? MaterialPalette.on_secondary
+        : role == "secondary-container" ? MaterialPalette.secondary_container
+        : role == "on-secondary-container" ? MaterialPalette.on_secondary_container
+        : role == "tertiary" ? MaterialPalette.tertiary
+        : role == "on-tertiary" ? MaterialPalette.on_tertiary
+        : role == "tertiary-container" ? MaterialPalette.tertiary_container
+        : role == "on-tertiary-container" ? MaterialPalette.on_tertiary_container
+        : role == "error" ? MaterialPalette.error
+        : role == "on-error" ? MaterialPalette.on_error
+        : role == "error-container" ? MaterialPalette.error_container
+        : role == "on-error-container" ? MaterialPalette.on_error_container
+        : role == "surface" ? MaterialPalette.surface
+        : role == "surface-container-low" ? MaterialPalette.surface_container_low
+        : role == "surface-container" ? MaterialPalette.surface_container
+        : role == "surface-container-high" ? MaterialPalette.surface_container_high
+        : role == "surface-container-highest" ? MaterialPalette.surface_container_highest
+        : role == "on-surface" ? MaterialPalette.on_surface
+        : role == "on-surface-variant" ? MaterialPalette.on_surface_variant
+        : role == "outline" ? MaterialPalette.outline
+        : role == "outline-variant" ? MaterialPalette.outline_variant
+        : usual
+    }
+}
+
+// Buttons, icon buttons and the options of a choice.
+component Press inherits Rectangle {
+    in property <AppNode> node;
+    in property <bool> outlined;
+    in property <color> foreground;
+    callback clicked;
+    border-radius: self.height / 2;
+    border-width: root.outlined ? 1px : 0px;
+    border-color: MaterialPalette.outline;
+    opacity: root.node.enabled ? 1 : 0.38;
+    accessible-role: button;
+    accessible-label: root.node.text != "" ? root.node.text : root.node.id;
+    accessible-enabled: root.node.enabled;
+    accessible-action-default => { if root.node.enabled { root.clicked(); } }
+    if root.node.enabled: StateLayerArea { width: 100%; height: 100%; border_radius: root.border-radius; color: root.foreground; clicked => { root.clicked(); } }
+    if root.node.glyph != "": Glyph {
+        x: root.node.text == "" ? (root.width - self.width) / 2 : 20px;
+        width: 24px; glyph: root.node.glyph; font: root.node.glyph-font; color: root.foreground;
+    }
+    if root.node.text != "": Label {
+        x: root.node.glyph != "" ? 52px : 12px; width: root.width - self.x - 12px;
+        horizontal-alignment: root.node.glyph != "" ? left : center;
+        text: root.node.text; weight: Theme.medium; color: root.foreground;
+    }
+}
+
+component Part inherits Rectangle {
+    in property <AppNode> node;
+    in property <string> app;
+    in property <string> view;
+    property <color> foreground: Roles.find(root.node.color, MaterialPalette.on_surface);
+    // `Apps` shows at once what someone did, so these follow only the app.
+    property <bool> on: root.node.on;
+    property <float> value: root.node.value;
+
+    function tap() { Apps.tapped(root.app, root.view, root.node.id); }
+
+    if root.node.kind == "box": Rectangle {
+        border-radius: min(Theme.corner-xl, self.height / 2);
+        background: Roles.find(root.node.fill, MaterialPalette.surface_container_high);
+        if root.node.id != "" && root.node.enabled: StateLayerArea { width: 100%; height: 100%; border_radius: parent.border-radius; color: root.foreground; clicked => { root.tap(); } }
+    }
+    if root.node.kind == "divider": Rectangle { background: MaterialPalette.outline_variant; }
+    if root.node.kind == "text": Label {
+        width: 100%; height: 100%;
+        text: root.node.text; size: root.node.size; weight: root.node.weight; color: root.foreground;
+        wrap: word-wrap; overflow: elide;
+        horizontal-alignment: root.node.align == "center" ? center : root.node.align == "end" ? right : left;
+    }
+    if root.node.kind == "glyph": Glyph { width: 100%; glyph: root.node.glyph; font: root.node.glyph-font; color: root.foreground; }
+    if root.node.kind == "image": Rectangle {
+        border-radius: root.node.style == "plain" ? 0px : Theme.corner-large;
+        clip: true;
+        Image { width: 100%; height: 100%; source: root.node.picture; image-fit: root.node.style == "cover" ? cover : contain; }
+        if root.node.id != "": StateLayerArea { width: 100%; height: 100%; border_radius: parent.border-radius; color: root.foreground; clicked => { root.tap(); } }
+    }
+    if root.node.kind == "button" || root.node.kind == "icon-button": Press {
+        width: 100%; height: 100%;
+        node: root.node;
+        outlined: root.node.style == "outlined";
+        background: root.node.style == "outlined" || root.node.style == "text" ? transparent : Roles.find(root.node.fill, root.node.style == "tonal" ? MaterialPalette.secondary_container : MaterialPalette.primary);
+        foreground: Roles.find(root.node.color, root.node.style == "outlined" || root.node.style == "text" ? MaterialPalette.primary : root.node.style == "tonal" ? MaterialPalette.on_secondary_container : MaterialPalette.on_primary);
+        clicked => { root.tap(); }
+    }
+    if root.node.kind == "pill": Press {
+        width: 100%; height: 100%;
+        node: root.node;
+        accessible-checked: root.node.on;
+        background: root.node.on ? MaterialPalette.secondary_container : MaterialPalette.surface_container_highest;
+        foreground: root.node.on ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
+        clicked => { Apps.chosen(root.app, root.view, root.node.id, root.node.text); }
+    }
+    if root.node.kind == "switch": Rectangle {
+        property <bool> on: root.on;
+        changed on => { control.checked = self.on; }
+        if root.node.text != "": Label { x: 0; y: root.node.detail == "" ? (parent.height - self.height) / 2 : 5px; width: parent.width - 68px; text: root.node.text; color: root.foreground; }
+        if root.node.detail != "": Label { x: 0; y: 30px; width: parent.width - 68px; text: root.node.detail; size: 14px; color: root.foreground.with-alpha(0.75); }
+        control := Switch {
+            x: parent.width - 52px; y: (parent.height - 32px) / 2; width: 52px; height: 32px;
+            enabled: root.node.enabled;
+            accessible-label: root.node.text;
+            init => { self.checked = root.on; }
+            checked_state_changed(checked) => { Apps.switched(root.app, root.view, root.node.id, checked); }
+        }
+    }
+    if root.node.kind == "slider": Rectangle {
+        property <float> level: root.value;
+        property <bool> dragging;
+        changed level => { if !self.dragging { bar.value = self.level; } }
+        bar := Slider {
+            width: 100%; height: 44px;
+            enabled: root.node.enabled; minimum: root.node.minimum; maximum: root.node.maximum;
+            accessible-label: root.node.text;
+            init => { self.value = root.value; }
+            value_changed => { parent.dragging = true; }
+            released(value) => { parent.dragging = false; Apps.leveled(root.app, root.view, root.node.id, value); }
+        }
+    }
+    if root.node.kind == "text-field": Rectangle {
+        border-radius: Theme.corner-large;
+        background: MaterialPalette.surface_container_highest;
+        accessible-role: button;
+        accessible-label: root.node.detail + ", " + root.node.text;
+        accessible-action-default => { Apps.typing(root.app, root.view, root.node.id); }
+        if root.node.enabled: StateLayerArea { width: 100%; height: 100%; border_radius: parent.border-radius; color: MaterialPalette.on_surface; clicked => { Apps.typing(root.app, root.view, root.node.id); } }
+        Label { x: 16px; y: root.node.text == "" ? (parent.height - self.height) / 2 : 7px; width: parent.width - 32px; text: root.node.detail; size: root.node.text == "" ? 16px : 12px; color: MaterialPalette.on_surface_variant; }
+        if root.node.text != "": Label { x: 16px; y: 27px; width: parent.width - 32px; text: root.node.text; }
+    }
+    if root.node.kind == "tile": Tile {
+        width: 100%; height: 100%;
+        clickable: root.node.id != "" && root.node.enabled;
+        glyph: root.node.glyph; glyph-font: root.node.glyph-font; title: root.node.text; status: root.node.detail;
+        background: root.node.on ? MaterialPalette.tertiary_container : Roles.find(root.node.fill, MaterialPalette.surface_container_high);
+        foreground: root.node.on ? MaterialPalette.on_tertiary_container : root.foreground;
+        clicked => { root.tap(); }
+    }
+    if root.node.kind == "level-tile": SliderTile {
+        width: 100%; height: 100%;
+        glyph: root.node.glyph; glyph-font: root.node.glyph-font; title: root.node.text;
+        value: root.node.value; on: root.node.on; available: root.node.enabled;
+        switched(on) => { Apps.switched(root.app, root.view, root.node.id, on); }
+        level-set(level) => { Apps.leveled(root.app, root.view, root.node.id, level); }
+    }
+    if root.node.kind == "list-item": Rectangle {
+        property <length> start: root.node.glyph != "" ? 60px : 20px;
+        border-radius: 20px;
+        background: Roles.find(root.node.fill, MaterialPalette.surface_container_high);
+        accessible-role: button; accessible-enabled: root.node.id != "" && root.node.enabled;
+        accessible-label: root.node.text + ", " + root.node.detail;
+        accessible-action-default => { root.tap(); }
+        if root.node.id != "" && root.node.enabled: StateLayerArea { width: 100%; height: 100%; border_radius: parent.border-radius; color: root.foreground; clicked => { root.tap(); } }
+        if root.node.glyph != "": Glyph { x: 20px; width: 24px; glyph: root.node.glyph; font: root.node.glyph-font; color: root.foreground; }
+        Label { x: parent.start; y: root.node.detail == "" ? (parent.height - self.height) / 2 : 12px; width: parent.width - self.x - 48px; text: root.node.text; color: root.foreground; }
+        if root.node.detail != "": Label { x: parent.start; y: 38px; width: parent.width - self.x - 48px; text: root.node.detail; size: 14px; color: root.foreground.with-alpha(0.75); }
+        if root.node.id != "": Glyph { x: parent.width - 40px; width: 24px; glyph: "\u{f0142}"; font: "Material Design Icons"; color: root.foreground.with-alpha(0.75); }
+    }
+    if root.node.kind == "progress": LinearProgressIndicator { width: 100%; progress: root.node.value; indeterminate: root.node.value < 0; }
+    if root.node.kind == "circle": CircularProgressIndicator { width: 100%; height: 100%; progress: root.node.value; indeterminate: root.node.value < 0; }
+}
+
+export component AppViewArea inherits Rectangle {
+    in property <AppView> content;
+    clip: true;
+
+    if root.content.message != "": Label {
+        x: 32px; width: root.width - 64px; height: 100%;
+        horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; overflow: elide;
+        text: root.content.message; color: MaterialPalette.on_surface_variant;
+    }
+    if root.content.message == "" && root.content.embedded: ComponentContainer {
+        width: 100%; height: 100%;
+        component-factory: root.content.component;
+    }
+    if root.content.message == "" && !root.content.embedded: Flickable {
+        width: 100%; height: 100%;
+        content-width: self.width;
+        content-height: max(self.height, root.content.nodes-height);
+        interactive: self.content-height > self.height;
+        for node in root.content.nodes: Part {
+            x: node.x; y: node.y; width: node.width; height: node.height;
+            node: node; app: root.content.app; view: root.content.view;
+        }
+    }
+}
+
+// An app's picture, in the shape that all of them have.
+export component AppIcon inherits Rectangle {
+    in property <AppEntry> entry;
+    height: self.width;
+    border-radius: self.width * 0.28;
+    clip: true;
+    background: root.entry.icon.width > 0 ? transparent : MaterialPalette.primary_container;
+    if root.entry.icon.width > 0: Image { width: 100%; height: 100%; source: root.entry.icon; image-fit: cover; }
+    if root.entry.icon.width == 0: Label { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: root.entry.name; size: root.width / 4; color: MaterialPalette.on_primary_container; }
+}
+
+// A question from an app. It stays above the keyboard.
+export component AppDialogPanel inherits Rectangle {
+    property <string> written: Apps.dialog.value;
+    background: MaterialPalette.background_modal;
+    // Only the buttons answer, so that nobody loses what they typed.
+    TouchArea { }
+
+    Rectangle {
+        x: (root.width - self.width) / 2; y: Apps.dialog.has-field ? 8px : (root.height - self.height) / 2;
+        width: 600px; height: content.preferred-height;
+        border-radius: Theme.corner-xl;
+        background: MaterialPalette.surface_container_high;
+        accessible-role: groupbox;
+        accessible-label: Apps.dialog.title;
+        content := VerticalLayout {
+            padding: 20px; spacing: 12px;
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1; alignment: center;
+                    if Apps.dialog.app != "": Label { text: Apps.dialog.app; size: 14px; color: MaterialPalette.primary; }
+                    Label { text: Apps.dialog.title; size: 24px; weight: Theme.medium; }
+                }
+                TonalIconButton { width: 48px; height: 48px; icon: AppIcons.close; accessible-label: "Close"; clicked => { Apps.answer("", ""); } }
+            }
+            if Apps.dialog.text != "": Label { text: Apps.dialog.text; wrap: word-wrap; color: MaterialPalette.on_surface_variant; }
+            if Apps.dialog.has-field: TextField {
+                height: 56px;
+                label: Apps.dialog.label;
+                input-type: Apps.dialog.password ? InputType.password : InputType.text;
+                // The cursor goes to the end of the text.
+                init => { self.text = Apps.dialog.value; self.focus(); self.set-selection-offsets(1000000, 1000000); }
+                edited(text) => { root.written = text; }
+                accepted(text) => { Apps.answer(Apps.dialog.buttons[0], text); }
+            }
+            HorizontalLayout {
+                height: 48px; spacing: 8px; alignment: end;
+                // The first button is the main one, at the end.
+                if Apps.dialog.buttons.length > 2: TextButton { text: Apps.dialog.buttons[2]; clicked => { Apps.answer(Apps.dialog.buttons[2], root.written); } }
+                if Apps.dialog.buttons.length > 1: TextButton { text: Apps.dialog.buttons[1]; clicked => { Apps.answer(Apps.dialog.buttons[1], root.written); } }
+                if Apps.dialog.buttons.length > 0: FilledButton { text: Apps.dialog.buttons[0]; clicked => { Apps.answer(Apps.dialog.buttons[0], root.written); } }
+            }
+        }
+    }
+}

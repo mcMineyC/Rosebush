@@ -191,7 +191,7 @@ fn main() {
         heard("back again", 0.9, 1.1),
         // A notification lowers it too. This one comes from a phone, and is silent.
         act(|ui| tap(ui, 920., 46.)),
-        act(|ui| tap(ui, 196., 244.)),
+        act(|ui| tap(ui, 196., 226.)),
         to_the_end(),
         after(700, |ui| tap(ui, 700., 179.)),
         until("the upload page", |ui| ui.global::<Sounds>().get_upload_address() != ""),
@@ -258,7 +258,7 @@ fn main() {
         expect(&music, "volume from the remote", json!({"event": "player", "volume": 35})),
         // Settings.
         act(|ui| tap(ui, 920., 46.)),
-        act(|ui| tap(ui, 196., 244.)),
+        act(|ui| tap(ui, 196., 226.)),
         shot("sendspin-02-settings"),
         to_the_end(),
         after(700, |ui| tap(ui, 700., 520.)),

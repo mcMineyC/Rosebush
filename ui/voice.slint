@@ -54,7 +54,7 @@ export component VoiceScreen inherits Rectangle {
     }
     if Voice.phase == "listening": Label {
         x: 112px; y: 411px; width: 800px; horizontal-alignment: center;
-        text: "Ask about your home, media or your day"; size: 22px; color: MaterialPalette.on_surface_variant;
+        text: Voice.dictating ? "An app is waiting for what you say" : "Ask about your home, media or your day"; size: 22px; color: MaterialPalette.on_surface_variant;
     }
     // Long replies get smaller letters so that more of them fit.
     if root.has-reply: Label {

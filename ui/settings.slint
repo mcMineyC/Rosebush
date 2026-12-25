@@ -1,8 +1,9 @@
 // Settings, laid out like the "Settings · Display" and "Settings · Sound" screens
 // in Figma: categories on the left, the chosen one's details on the right.
 import { MaterialPalette, Icon, IconButton, TonalButton, FilledButton, Slider, Switch, TextField, ScrollView, StateLayerArea, VerticalDivider } from "@material";
-import { Label } from "tiles.slint";
-import { Setup, Home, Player, Alerts, Voice, Sounds, Keyboard } from "state.slint";
+import { Label, Glyph } from "tiles.slint";
+import { AppIcon } from "app_view.slint";
+import { Setup, Home, Player, Alerts, Voice, Sounds, Keyboard, Apps, AppEntry } from "state.slint";
 import { AppIcons } from "icons.slint";
 import { Theme } from "theme.slint";
 
@@ -29,7 +30,7 @@ component Category inherits Rectangle {
     callback clicked;
     property <color> foreground: root.selected ? MaterialPalette.on_primary_container : MaterialPalette.on_surface;
     width: 344px;
-    height: 60px;
+    height: 54px;
     border-radius: Theme.corner-xl;
     background: root.selected ? MaterialPalette.primary_container : transparent;
     accessible-role: tab;
@@ -37,9 +38,9 @@ component Category inherits Rectangle {
     accessible-item-selected: root.selected;
     accessible-action-default => { root.clicked(); }
     StateLayerArea { width: 100%; height: 100%; border_radius: root.border-radius; color: root.foreground; clicked => { root.clicked(); } }
-    Icon { x: 18px; y: 18px; width: 24px; source: root.icon; colorize: root.foreground; }
-    Label { x: 58px; y: 9px; width: 270px; text: root.title; color: root.foreground; }
-    Label { x: 58px; y: 33px; width: 270px; text: root.summary; size: 14px; color: root.selected ? root.foreground : MaterialPalette.on_surface_variant; }
+    Icon { x: 18px; y: 15px; width: 24px; source: root.icon; colorize: root.foreground; }
+    Label { x: 58px; y: 6px; width: 270px; text: root.title; color: root.foreground; }
+    Label { x: 58px; y: 29px; width: 270px; text: root.summary; size: 14px; color: root.selected ? root.foreground : MaterialPalette.on_surface_variant; }
 }
 
 // One setting: icon, name and value on the left, its control on the right.
@@ -424,6 +425,110 @@ component KeyboardSettings inherits Page {
     SwitchItem { y: 389px; last: true; icon: AppIcons.search; name: "Popup on keypress"; checked <=> Keyboard.popups; toggled => { Setup.changed-setting(); } }
 }
 
+// One of the three big buttons on an app's page.
+component AppAction inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <color> foreground: MaterialPalette.on_secondary_container;
+    callback clicked;
+    width: 178px; height: 72px;
+    border-radius: 24px;
+    background: MaterialPalette.secondary_container;
+    opacity: root.enabled ? 1 : 0.38;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    if root.enabled: StateLayerArea { width: 100%; height: 100%; border_radius: root.border-radius; color: root.foreground; clicked => { root.clicked(); } }
+    Glyph { x: (root.width - self.width) / 2; y: 10px; width: 24px; glyph: root.glyph; font: "Material Design Icons"; color: root.foreground; }
+    Label { x: 8px; y: 39px; width: root.width - 16px; horizontal-alignment: center; text: root.text; size: 14px; weight: Theme.medium; color: root.foreground; }
+}
+
+component AppDetails inherits Rectangle {
+    in property <AppEntry> entry;
+    out property <length> end: 330px + max(1, root.entry.permissions.length) * 60px + 14px + (root.entry.widgets > 0 ? 72px : 0px);
+    property <bool> asking;
+    Timer { interval: 4s; running: root.asking; triggered => { root.asking = false; } }
+
+    AppIcon { x: (root.width - self.width) / 2; y: 74px; width: 88px; entry: root.entry; }
+    Label { x: 20px; y: 168px; width: root.width - 40px; horizontal-alignment: center; text: root.entry.name; size: 24px; weight: Theme.medium; }
+    Label { x: 20px; y: 199px; width: root.width - 40px; horizontal-alignment: center; text: "Version " + root.entry.version + " · " + root.entry.status-text; size: 14px; color: root.entry.status == "crashed" ? MaterialPalette.error : MaterialPalette.on_surface_variant; }
+    AppAction { x: 20px; y: 226px; glyph: "\u{f03cc}"; text: "Open"; clicked => { Setup.open = false; Apps.open(root.entry.id); } }
+    AppAction {
+        x: 206px; y: 226px;
+        glyph: root.asking ? "\u{f05d6}" : "\u{f09e7}"; text: root.asking ? "Tap again" : "Uninstall";
+        background: root.asking ? MaterialPalette.error_container : MaterialPalette.secondary_container;
+        foreground: root.asking ? MaterialPalette.on_error_container : MaterialPalette.on_secondary_container;
+        clicked => {
+            if root.asking { Apps.command(root.entry.id, "uninstall"); Apps.details = ""; } else { root.asking = true; }
+        }
+    }
+    AppAction {
+        property <bool> review: root.entry.status == "needs-review";
+        x: 392px; y: 226px;
+        glyph: self.review ? "\u{f012c}" : root.entry.status == "running" ? "\u{f04db}" : "\u{f040a}";
+        text: self.review ? "Allow" : root.entry.status == "running" ? "Force stop" : "Start";
+        enabled: root.entry.status != "unsupported";
+        clicked => { Apps.command(root.entry.id, self.review ? "allow" : root.entry.status == "running" ? "stop" : "start"); }
+    }
+    GroupTitle { y: 306px; text: "Permissions"; }
+    if root.entry.permissions.length == 0: Item {
+        y: 330px; height: 56px; first: true; last: true;
+        Label { x: 20px; text: "It asks for none"; }
+    }
+    for permission[i] in root.entry.permissions: Item {
+        y: 330px + i * 60px; height: 56px;
+        first: i == 0; last: i == root.entry.permissions.length - 1;
+        Glyph { x: 20px; width: 24px; glyph: "\u{f0cc8}"; font: "Material Design Icons"; color: MaterialPalette.on_surface_variant; }
+        Label { x: 60px; width: 470px; text: permission; }
+    }
+    if root.entry.widgets > 0: SwitchItem {
+        property <bool> shown: root.entry.show-widgets;
+        y: root.end - 72px; first: true; last: true;
+        icon: AppIcons.apps; name: "Widgets on For you";
+        init => { self.checked = self.shown; }
+        changed shown => { self.checked = self.shown; }
+        toggled(on) => { Apps.command(root.entry.id, on ? "show-widgets" : "hide-widgets"); }
+    }
+}
+
+component AppSettings inherits Page {
+    property <bool> detailed: Apps.details != "";
+    // Opening or closing an app's page starts at its top.
+    changed detailed => { root.content-y = 0; }
+    property <length> details-end;
+    icon: root.detailed ? AppIcons.chevron-left : AppIcons.apps;
+    title: root.detailed ? "App info" : "Apps";
+    text: root.detailed ? "" : Apps.items.length == 0 ? "Copy an app's zip file to the folder apps/drop in Rosebush's data folder." : "Everything that someone has added to this screen";
+    end: root.detailed ? root.details-end : 126px + Apps.items.length * 80px;
+    if root.detailed: TouchArea { x: 0; y: 12px; width: 220px; height: 60px; clicked => { Apps.details = ""; } }
+
+    for entry[i] in root.detailed ? [] : Apps.items: Item {
+        y: 126px + i * 80px; height: 76px;
+        first: i == 0; last: i == Apps.items.length - 1;
+        accessible-role: button;
+        accessible-label: entry.name + ", version " + entry.version + ", " + entry.status-text;
+        accessible-action-default => { Apps.details = entry.id; }
+        StateLayerArea { width: 100%; height: 100%; color: MaterialPalette.on_surface; clicked => { Apps.details = entry.id; } }
+        AppIcon { x: 16px; width: 48px; entry: entry; }
+        Label { x: 80px; y: 14px; width: 330px; text: entry.name; }
+        Rectangle { x: 80px; y: 47px; width: 8px; height: 8px; border-radius: 4px; background: entry.status == "running" ? MaterialPalette.primary : entry.status == "crashed" ? MaterialPalette.error : MaterialPalette.outline; }
+        Label { x: 96px; y: 41px; width: 314px; text: entry.status-text + " · " + entry.version; size: 14px; color: MaterialPalette.on_surface_variant; }
+        TonalButton { x: 430px; width: 100px; height: 44px; text: "Open"; clicked => { Setup.open = false; Apps.open(entry.id); } }
+    }
+    for entry in root.detailed ? Apps.items : []: Rectangle {
+        x: 0; y: 0; width: 100%; height: 100%;
+        if entry.id == Apps.details: AppDetails {
+            width: 100%; height: 100%;
+            entry: entry;
+            property <length> its-end: self.end;
+            init => { root.details-end = self.its-end; }
+            changed its-end => { root.details-end = self.its-end; }
+        }
+    }
+}
+
 export component SettingsPanel inherits Rectangle {
     property <string> query: search.text.to-lowercase();
 
@@ -462,6 +567,7 @@ export component SettingsPanel inherits Rectangle {
             { id: 1, icon: AppIcons.light-mode, title: "Display", summary: "Brightness & theme", a: "brightness", b: "dark theme", c: "color", d: "24-hour clock", e: "start week on monday", f: "return to for you" },
             { id: 5, icon: AppIcons.volume-up, title: "Sound", summary: "Volume, microphone & speaker", a: "media volume", b: "volume", c: "do not disturb", d: "speaker", e: "microphone" },
             { id: 3, icon: AppIcons.mic, title: "Voice", summary: !Voice.enabled ? "Off" : Voice.connected ? "Connected" : "Not connected", a: "microphone", b: "wake word", c: "assistant", d: "encryption key", e: "satellite", f: "pipeline" },
+            { id: 7, icon: AppIcons.apps, title: "Apps", summary: Apps.items.length == 0 ? "None installed" : Apps.items.length == 1 ? "1 installed" : Apps.items.length + " installed", a: "apps", b: "widgets", c: "permissions", d: "uninstall", e: "force stop" },
             { id: 0, icon: AppIcons.wifi, title: "Network", summary: Setup.status, a: "home assistant", b: "address", c: "token", d: "dashboard", e: "dashboard" },
             { id: 2, icon: AppIcons.notifications, title: "Notifications", summary: "Action & test", a: "action", b: "home assistant", c: "browser mod", d: "test", e: "test" },
             { id: 4, icon: AppIcons.description, title: "Logs", summary: "Recent activity", a: "errors", b: "activity", c: "detailed", d: "normal", e: "normal" },
@@ -469,7 +575,7 @@ export component SettingsPanel inherits Rectangle {
         ]: Rectangle {
             property <bool> shown: root.matches(category.title.to-lowercase(), category.a, category.b, category.c, category.d, category.e, category.f)
                 || (category.id == 5 && root.matches("sendspin player", "player", "assistant volume", "notification sound", "speaker delay", "delay", "delay"));
-            height: self.shown ? 64px : 0px;
+            height: self.shown ? 57px : 0px;
             visible: self.shown;
             Category {
                 x: 0; y: 0;
@@ -494,5 +600,6 @@ export component SettingsPanel inherits Rectangle {
         if Setup.section == 4: LogSettings { width: 100%; height: 100%; }
         if Setup.section == 5: SoundSettings { width: 100%; height: 100%; }
         if Setup.section == 6: KeyboardSettings { width: 100%; height: 100%; }
+        if Setup.section == 7: AppSettings { width: 100%; height: 100%; }
     }
 }

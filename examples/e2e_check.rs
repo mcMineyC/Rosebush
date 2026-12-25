@@ -85,7 +85,7 @@ fn main() {
         // A wrong token must stop after one try, or Home Assistant may ban the display.
         act(|ui| tap(ui, 920., 46.)),
         act(|ui| assert!(ui.global::<Setup>().get_open(), "settings open")),
-        act(|ui| tap(ui, 196., 384.)),
+        act(|ui| tap(ui, 196., 397.)),
         act(|ui| tap(ui, 600., 172.)),
         with!(mock, act(move |ui| type_text(ui, &mock.url))),
         act(|ui| tap(ui, 600., 240.)),
@@ -555,7 +555,7 @@ fn main() {
         act(|ui| assert!(!ui.global::<Setup>().get_open() && !ui.global::<Planner>().get_open(), "nothing covers it")),
         act(|ui| ui.global::<Setup>().set_open(true)),
         // Another category and back starts at the top again.
-        act(|ui| tap(ui, 196., 244.)),
+        act(|ui| tap(ui, 196., 226.)),
         act(|ui| tap(ui, 196., 174.)),
         act(|ui| {
             let planner = ui.global::<Planner>();
@@ -571,7 +571,7 @@ fn main() {
         shot("16-logs"),
         act(|ui| assert!(ui.global::<Setup>().get_logs().row_count() > 3)),
         // Another dashboard replaces the cards.
-        act(|ui| tap(ui, 196., 384.)),
+        act(|ui| tap(ui, 196., 397.)),
         act(|ui| tap(ui, 840., 364.)),
         until("other dashboard", |ui| ui.global::<Home>().get_tiles().row_count() == 1),
         act(|ui| tap(ui, 40., 39.)),

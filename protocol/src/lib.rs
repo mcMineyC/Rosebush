@@ -1,5 +1,8 @@
 //! What the display (`rosebud`) and the service behind it (`rosebush`) say to each other:
 //! one JSON object per line over a unix socket. Sound never crosses it.
+pub mod apps;
+
+use apps::{AppCommand, AppInfo, DialogRequest, Node};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::fs;
 use std::io::{Error, ErrorKind, Result, Write};
@@ -7,7 +10,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Goes up when old and new programs no longer understand each other.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// From the display to the service.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,9 +36,11 @@ pub enum Request {
     ResetSound,
     /// For whatever plays in the Sendspin group of this display.
     Playback { command: PlaybackCommand },
+    App { app: String, command: AppCommand },
 }
 
-/// From the service to the display. A new connection first gets `Settings`, `Voice`, `Playback`, `Cover` and recent `Log` lines.
+/// From the service to the display. A new connection first gets `Settings`, `Voice`, `Playback`, `Cover` and recent `Log` lines,
+/// then `Apps` with their views and open dialogs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Event {
@@ -50,6 +55,17 @@ pub enum Event {
     Devices { microphones: Vec<String>, speakers: Vec<String> },
     /// The address of the upload page, or empty when it is closed. `problem` says why it could not open.
     Upload { address: String, problem: String },
+    /// All that are installed, by name.
+    Apps { apps: Vec<AppInfo> },
+    /// What an app shows on its screen or in a widget. `None` when it has stopped.
+    AppView { app: String, view: String, root: Option<Node> },
+    /// For the exported globals in an app's Slint files: some of the properties of one of them.
+    AppProperties { app: String, global: String, values: serde_json::Map<String, serde_json::Value> },
+    AppDialog { app: String, dialog: DialogRequest },
+    /// Nobody waits for the answer any more.
+    AppDialogClosed { app: String, dialog: u64 },
+    /// Without a message, takes back the one with this tag.
+    AppNotification { title: String, message: String, tag: String },
     /// `time` is in seconds since 1970.
     Log { time: i64, level: String, text: String },
 }
@@ -213,6 +229,8 @@ pub enum VoicePhase {
     #[default]
     Idle,
     Listening,
+    /// Listens for an app, not for the assistant.
+    Dictating,
     Thinking,
     Speaking,
     Ringing,

@@ -5,7 +5,8 @@ After=network-online.target sound.target
 
 [Service]
 User=__USER__
-SupplementaryGroups=audio
+# audio, and those that apps need for hardware
+SupplementaryGroups=__GROUPS__
 ExecStart=/usr/local/bin/rosebush
 Restart=always
 RestartSec=3

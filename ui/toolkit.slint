@@ -1,0 +1,13 @@
+// What the Slint files of apps import from "@rosebush". See docs/apps.md.
+import { Theme } from "theme.slint";
+import { AppIcons } from "icons.slint";
+import { Label, Glyph, Card, Tile, SliderTile, ClimateTile } from "tiles.slint";
+import { MaterialPalette, MaterialSchemes, MaterialWindowAdapter } from "@material";
+
+export { Theme, AppIcons, Label, Glyph, Card, Tile, SliderTile, ClimateTile, MaterialPalette, MaterialSchemes, MaterialWindowAdapter }
+
+export global Rosebush {
+    // Tells the app's programs that someone used the part with this id.
+    callback action(id: string);
+    in property <bool> dark: true;
+}

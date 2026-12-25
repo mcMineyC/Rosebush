@@ -1,0 +1,38 @@
+// A widget that the app draws itself, with Rosebush's colours, type and parts.
+import { MaterialPalette, Label, Glyph, Theme } from "@rosebush";
+import { TonalIconButton } from "@material";
+import { AppIcons } from "@rosebush";
+
+// The program sets these properties, and hears the callback as an "input" event with the id "State.water".
+export global State {
+    in property <float> moisture;
+    in property <float> target: 40;
+    in property <bool> pumping;
+    callback water();
+}
+
+export component Gauge inherits Rectangle {
+    property <float> shown: State.moisture;
+    animate shown { duration: 600ms; easing: ease-out; }
+
+    ring := Rectangle {
+        x: 20px; width: 124px; height: 124px;
+        property <angle> end: -225deg + 270deg * clamp(root.shown / 100, 0.001, 0.999);
+        Path {
+            width: 100%; height: 100%; viewbox-width: 124; viewbox-height: 124;
+            stroke: MaterialPalette.surface_container_highest; stroke-width: 14px; stroke-line-cap: round;
+            MoveTo { x: 62 + 54 * cos(-225deg); y: 62 + 54 * sin(-225deg); }
+            ArcTo { radius-x: 54; radius-y: 54; large-arc: true; sweep: true; x: 62 + 54 * cos(45deg); y: 62 + 54 * sin(45deg); }
+        }
+        Path {
+            width: 100%; height: 100%; viewbox-width: 124; viewbox-height: 124;
+            stroke: root.shown < State.target ? MaterialPalette.tertiary : MaterialPalette.primary; stroke-width: 14px; stroke-line-cap: round;
+            MoveTo { x: 62 + 54 * cos(-225deg); y: 62 + 54 * sin(-225deg); }
+            ArcTo { radius-x: 54; radius-y: 54; large-arc: root.shown > 66.6; sweep: true; x: 62 + 54 * cos(ring.end); y: 62 + 54 * sin(ring.end); }
+        }
+        Label { text: round(root.shown) + "%"; size: 28px; weight: Theme.medium; }
+    }
+    Label { x: 164px; y: 32px; text: "Soil"; color: MaterialPalette.on_surface_variant; }
+    Label { x: 164px; y: 54px; text: State.pumping ? "Watering" : root.shown < State.target ? "Too dry" : "Fine"; size: 20px; weight: Theme.medium; }
+    TonalIconButton { x: 164px; y: 96px; width: 56px; height: 56px; icon: State.pumping ? AppIcons.pause : AppIcons.play-arrow; accessible-label: "Water"; clicked => { State.water(); } }
+}

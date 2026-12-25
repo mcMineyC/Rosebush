@@ -15,7 +15,14 @@ everything is in `README.md`; this file holds only what is not there.
 Sessions share one working folder. Look at `git status` and `git diff` before staging, and stage files by
 name. Commit `f126bf0` holds two features because this was missed once.
 
+Branch `apps` (worktree `Rosebush-apps`) adds apps that people drop in, see `docs/apps.md`. It builds on the `android` branch, for the keyboard.
+Unit tests, `ui_check`, `e2e_check` and `apps_check` pass there. `voice_check` stopped at the wake word on December 24, because BlackHole
+recorded only silence, also with ffmpeg alone; without the parts that listen, it passes. `sendspin_check` has not run there.
+
 ## Left to do
+
+- Run `voice_check` and `sendspin_check` on branch `apps`, and `transcribe` of an app with real speech.
+- Try apps on the Pi: GPIO and USB, and how long the Slint views of apps take to compile.
 
 - Build for the Pi and try it there: speed, touch, sound devices, wake word.
 - Try Sendspin with a real Music Assistant, and uploading a sound from a real phone.
@@ -37,6 +44,9 @@ name. Commit `f126bf0` holds two features because this was missed once.
 - Settings pages inherit `Page` in `ui/settings.slint`. After adding a row, update `end`, or it cannot be scrolled to.
 - `material-1.1.0/ui/components/slider.slint` has one local change, marked in the file. Without it, a quick
   swipe on a slider inside a scrolling page counts as a tap. Keep it when updating the library.
+- `slint`, `slint-interpreter` and `i-slint-compiler` are pinned to one version, because the Slint views of apps need experimental parts of
+  them. Update all three together, and `set_edition` in `src/embed.rs`.
+- `docs/apps.md` is tested: its JSON examples must parse, and its first app must run.
 - Run `sendspin_check` alone. It records what it plays, and missed a sound once while `e2e_check` ran.
 - `cargo build --workspace --examples --tests` does not build `target/debug/rosebush` and `rosebud` themselves.
 - `daemon/src/remote.rs` speaks just enough of the MPD protocol for Home Assistant's integration, which connects

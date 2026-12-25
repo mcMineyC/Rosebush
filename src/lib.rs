@@ -1,9 +1,12 @@
 pub mod app;
+pub mod apps;
 pub mod clock;
 pub mod companion;
 pub mod daemon;
+mod embed;
 pub mod home_assistant;
 pub mod icons;
+mod layout;
 pub mod logging;
 pub mod model;
 pub mod notifications;

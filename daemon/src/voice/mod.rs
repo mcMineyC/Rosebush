@@ -7,13 +7,16 @@ mod proto;
 mod wake;
 
 use crate::Service;
+use crate::apps::Sounding;
 use crate::remote::OwnMusic;
 use api::{Connection, kind};
 use audio::{Block, Microphone};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use proto::{Message, Writer};
+use rosebush_protocol::apps::{Entity, EntityKind};
 use rosebush_protocol::{PlaybackCommand, PlaybackState, VoiceChoices, VoicePhase, VoiceState};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -37,6 +40,8 @@ const MICROPHONE_RETRY: Duration = Duration::from_secs(10);
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 /// How long the Sendspin player may take to open the speaker.
 const OPENING_LIMIT: Duration = Duration::from_secs(3);
+/// How long to wait for more changes before Home Assistant has to connect again.
+const RELIST_DELAY: Duration = Duration::from_secs(2);
 const NOTE_TIME: Duration = Duration::from_secs(12);
 const RINGS: usize = 20;
 const MAX_SOUND_BYTES: u64 = 64 * 1024 * 1024;
@@ -112,6 +117,30 @@ impl VoiceSettings {
     }
 }
 
+/// What a listening app gets.
+pub enum Dictated {
+    Sound(Block),
+    /// Whoever speaks has tapped the screen to say that this was all.
+    End,
+}
+
+/// A sound that an app plays.
+pub struct AppSound {
+    pub number: u64,
+    pub title: String,
+    pub data: Vec<u8>,
+}
+
+/// An app's entity, as Home Assistant sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppEntity {
+    pub key: u32,
+    pub app: String,
+    /// With the name of the app.
+    pub name: String,
+    pub entity: Entity,
+}
+
 pub enum Event {
     Connected(Connection),
     Disconnected(usize),
@@ -129,6 +158,14 @@ pub enum Event {
     /// From the remote control for the music.
     Music(PlaybackCommand),
     PlayAddress(String),
+    PlayAppSound(AppSound),
+    StopAppSound(u64),
+    /// Speaks for an app: address and text.
+    Say(String, String),
+    /// An app wants to hear one sentence.
+    Dictate(Sender<Dictated>),
+    Entities(Vec<AppEntity>),
+    EntityState(u32, Value),
     Settings(VoiceSettings),
     /// The address that this display uses for Home Assistant.
     HomeAssistant(String),
@@ -149,6 +186,8 @@ enum Phase {
     /// The sound before listening plays.
     Starting,
     Listening,
+    /// For an app.
+    Dictating,
     Thinking,
     /// The reply or an announcement plays, or is still downloading.
     Speaking,
@@ -221,6 +260,30 @@ impl Satellite {
 
     pub fn play_address(&self, address: String) {
         let _ = self.events.send(Event::PlayAddress(address));
+    }
+
+    pub fn play_app_sound(&self, sound: AppSound) {
+        let _ = self.events.send(Event::PlayAppSound(sound));
+    }
+
+    pub fn stop_app_sound(&self, number: u64) {
+        let _ = self.events.send(Event::StopAppSound(number));
+    }
+
+    pub fn say(&self, address: String, text: String) {
+        let _ = self.events.send(Event::Say(address, text));
+    }
+
+    pub fn dictate(&self, listener: Sender<Dictated>) {
+        let _ = self.events.send(Event::Dictate(listener));
+    }
+
+    pub fn show_entities(&self, entities: Vec<AppEntity>) {
+        let _ = self.events.send(Event::Entities(entities));
+    }
+
+    pub fn show_entity_state(&self, key: u32, state: Value) {
+        let _ = self.events.send(Event::EntityState(key, state));
     }
 
     pub fn change_home_assistant(&self, address: String) {
@@ -305,6 +368,15 @@ struct Engine {
     continue_conversation: bool,
     media_state: MediaState,
     media_playing: bool,
+    /// The number of the app's sound that is the music.
+    app_sound: Option<u64>,
+    /// Its length in seconds, or 0.
+    app_length: f64,
+    /// The app that hears the microphone.
+    dictation: Option<Sender<Dictated>>,
+    entities: Vec<AppEntity>,
+    /// Home Assistant has to list the entities again, which it does only when it connects.
+    relist: Option<Instant>,
     /// The name of what Home Assistant plays here.
     media_title: String,
     sendspin: PlaybackState,
@@ -349,6 +421,11 @@ impl Engine {
             continue_conversation: false,
             media_state: MediaState::Idle,
             media_playing: false,
+            app_sound: None,
+            app_length: 0.,
+            dictation: None,
+            entities: Vec::new(),
+            relist: None,
             media_title: String::new(),
             sendspin: PlaybackState::default(),
             muted: false,
@@ -422,7 +499,8 @@ impl Engine {
             }
             Event::MusicDownloaded(playback, sound) if playback == self.music_playback => {
                 match sound.and_then(|sound| self.speaker()?.play_music(sound)) {
-                    Ok(()) => {
+                    Ok(_) => {
+                        self.end_app_sound();
                         self.media_playing = true;
                         if self.sendspin.playing {
                             self.service.control_playback(PlaybackCommand::Pause);
@@ -440,6 +518,33 @@ impl Engine {
                 self.update_media();
             }
             Event::PlayAddress(address) => self.play_address(address),
+            Event::PlayAppSound(sound) => self.play_app_sound(sound),
+            Event::StopAppSound(number) => {
+                if self.app_sound == Some(number) {
+                    if let Some(speaker) = &self.speaker {
+                        speaker.music().stop();
+                    }
+                    self.app_sound = None;
+                    self.media_playing = false;
+                    self.update_media();
+                }
+            }
+            Event::Say(address, text) if self.phase == Phase::Idle => {
+                self.heard.clear();
+                self.speak(&[address], text);
+            }
+            Event::Say(..) => {}
+            // Dropping it tells the app that this did not work.
+            Event::Dictate(listener) if self.phase == Phase::Idle && !self.settings.microphone_muted => self.dictate(listener),
+            Event::Dictate(_) => {}
+            Event::Entities(entities) => self.change_entities(entities),
+            Event::EntityState(key, state) => {
+                if let Some(known) = self.entities.iter_mut().find(|known| known.key == key) {
+                    known.entity.state = state;
+                    let known = &*known;
+                    self.connections.iter().for_each(|connection| send_entity_state(connection, known));
+                }
+            }
             Event::Settings(settings) => self.change_settings(settings),
             Event::HomeAssistant(address) => self.home_assistant = address,
             Event::Playback(playback) => self.show_playback(playback),
@@ -481,6 +586,7 @@ impl Engine {
             Phase::Speaking if !speaking => self.finish_speaking(),
             Phase::Ringing if !speaking => self.go_idle(),
             Phase::FollowUp(at) if Instant::now() >= at => self.listen(),
+            Phase::Dictating if self.since.elapsed() > ANSWER_LIMIT => self.go_idle(),
             Phase::Listening | Phase::Thinking if self.since.elapsed() > ANSWER_LIMIT => {
                 log::error!("Home Assistant did not answer in time");
                 self.abort_run();
@@ -493,7 +599,16 @@ impl Engine {
         }
         if self.media_playing && self.speaker.as_ref().is_none_or(|speaker| speaker.music().empty()) {
             self.media_playing = false;
+            self.end_app_sound();
             self.update_media();
+        }
+        if self.relist.is_some_and(|at| Instant::now() >= at) && self.phase == Phase::Idle {
+            self.relist = None;
+            log::info!("The entities of the apps have changed. Home Assistant connects again to see them");
+            for connection in &self.connections {
+                connection.send(kind::DISCONNECT_REQUEST, Writer::new());
+                connection.close();
+            }
         }
         if self.chiming && self.speaker.as_ref().is_none_or(|speaker| !speaker.is_chiming()) {
             self.chiming = false;
@@ -538,6 +653,7 @@ impl Engine {
                 self.continue_conversation = false;
                 self.finish_speaking();
             }
+            Phase::Dictating => self.go_idle(),
             Phase::Starting | Phase::FollowUp(_) | Phase::Ringing => {
                 self.stop_sound();
                 self.go_idle();
@@ -587,6 +703,10 @@ impl Engine {
 
     /// Ends the recording as if silence had followed, so that the answer comes now.
     fn end_speech(&mut self) {
+        if let Some(listener) = self.dictation.take() {
+            let _ = listener.send(Dictated::End);
+            return self.go_idle();
+        }
         if self.phase != Phase::Listening {
             return;
         }
@@ -612,6 +732,7 @@ impl Engine {
 
     fn go_idle(&mut self) {
         self.stop_sound();
+        self.dictation = None;
         self.announcing = false;
         self.reply_started = false;
         self.continue_conversation = false;
@@ -662,6 +783,13 @@ impl Engine {
                     }
                 }
             }
+            Phase::Dictating => {
+                let heard = self.dictation.as_ref().is_some_and(|listener| listener.send(Dictated::Sound(*block)).is_ok());
+                if !heard {
+                    // The app has what it wants.
+                    self.go_idle();
+                }
+            }
             Phase::Idle => {
                 if let Some(listener) = &mut self.listener
                     && listener.hears(block)
@@ -695,11 +823,25 @@ impl Engine {
                 for (key, id, name) in TRACK_SENSORS {
                     connection.send(kind::LIST_TEXT_SENSOR, Writer::new().string(1, id).fixed32(2, key).string(3, name).string(5, "mdi:music"));
                 }
+                for entity in &self.entities {
+                    let (kind, message) = entity_listing(entity);
+                    connection.send(kind, message);
+                }
                 connection.send(kind::LIST_ENTITIES_DONE, Writer::new());
             }
             kind::SUBSCRIBE_STATES => {
                 connection.send(kind::MEDIA_PLAYER_STATE, self.media_message());
                 self.send_track(connection);
+                self.entities.iter().for_each(|entity| send_entity_state(connection, entity));
+            }
+            kind::SWITCH_COMMAND | kind::NUMBER_COMMAND | kind::SELECT_COMMAND | kind::BUTTON_COMMAND => {
+                let value = match number {
+                    kind::SWITCH_COMMAND => json!(message.bool(2)),
+                    kind::NUMBER_COMMAND => json!(tidy(message.float(2))),
+                    kind::SELECT_COMMAND => json!(message.string(2)),
+                    _ => Value::Null,
+                };
+                self.service.command_entity(message.uint(1) as u32, value);
             }
             kind::MEDIA_PLAYER_COMMAND => self.media_command(message),
             kind::SUBSCRIBE_VOICE => {
@@ -891,12 +1033,14 @@ impl Engine {
 
     /// The microphone is open only while something needs it.
     fn update_microphone(&mut self) {
-        let conversation = matches!(self.phase, Phase::Starting | Phase::Listening | Phase::Thinking | Phase::Speaking | Phase::FollowUp(_));
+        let dictating = self.phase == Phase::Dictating;
+        let conversation = dictating || matches!(self.phase, Phase::Starting | Phase::Listening | Phase::Thinking | Phase::Speaking | Phase::FollowUp(_));
         let word = wake::find(&self.settings.wake_word).filter(|_| !self.subscribers.is_empty() && !self.settings.microphone_muted);
         if word.map(|word| word.id) != self.listener.as_ref().map(|listener| listener.word.id) {
             self.listener = word.and_then(|word| wake::Listener::new(word, &self.folder).map_err(|error| log::error!("{error}")).ok());
         }
-        let wanted = !self.subscribers.is_empty() && !self.settings.microphone_muted && (conversation || self.listener.is_some());
+        // An app needs no Home Assistant that uses this display as its satellite.
+        let wanted = (!self.subscribers.is_empty() || dictating) && !self.settings.microphone_muted && (conversation || self.listener.is_some());
         if !wanted {
             if self.microphone.take().is_some() {
                 log::info!("Microphone off");
@@ -978,6 +1122,66 @@ impl Engine {
         thread::spawn(move || events.send(Event::MusicDownloaded(playback, download(&address, &home_assistant))));
     }
 
+    fn play_app_sound(&mut self, sound: AppSound) {
+        self.end_app_sound();
+        // Whatever is still downloading comes too late.
+        self.music_playback += 1;
+        match self.speaker().and_then(|speaker| speaker.play_music(sound.data)) {
+            Ok(length) => {
+                self.app_sound = Some(sound.number);
+                self.media_title = sound.title;
+                self.media_playing = true;
+                self.app_length = length.unwrap_or_default().as_secs_f64();
+                let sounding = Sounding { playing: true, position: 0., length: self.app_length };
+                self.service.follow_app_sound(sound.number, Some(sounding));
+            }
+            Err(error) => {
+                log::error!("{error}");
+                self.service.follow_app_sound(sound.number, None);
+            }
+        }
+        self.update_media();
+    }
+
+    /// Tells the app that its sound is over, if there is one.
+    fn end_app_sound(&mut self) {
+        if let Some(number) = self.app_sound.take() {
+            self.service.follow_app_sound(number, None);
+        }
+    }
+
+    fn dictate(&mut self, listener: Sender<Dictated>) {
+        self.heard.clear();
+        self.reply.clear();
+        self.note.clear();
+        self.dictation = Some(listener);
+        self.microphone_retry = None;
+        self.set_phase(Phase::Dictating);
+        self.update_microphone();
+        if self.microphone.is_none() {
+            self.go_idle();
+        }
+    }
+
+    fn change_entities(&mut self, entities: Vec<AppEntity>) {
+        // A new state alone needs no new list.
+        let without_states = |entities: &[AppEntity]| -> Vec<AppEntity> {
+            entities.iter().cloned().map(|mut known| { known.entity.state = Value::Null; known }).collect()
+        };
+        let same = without_states(&self.entities) == without_states(&entities);
+        self.entities = entities;
+        if !self.connections.is_empty() {
+            if same {
+                for connection in &self.connections {
+                    self.entities.iter().for_each(|entity| send_entity_state(connection, entity));
+                }
+            } else {
+                // Several apps may start at once.
+                self.relist = Some(Instant::now() + RELIST_DELAY);
+            }
+        }
+    }
+
     /// What Home Assistant itself plays here comes first, then Sendspin.
     fn control_music(&mut self, command: PlaybackCommand) {
         if !self.media_playing && self.sendspin.has_track() {
@@ -993,6 +1197,10 @@ impl Engine {
                 }
             }
             _ => {}
+        }
+        if let (Some(number), Some(speaker), PlaybackCommand::Play | PlaybackCommand::Pause) = (self.app_sound, &self.speaker, command) {
+            let sounding = Sounding { playing: !speaker.music().is_paused(), position: speaker.music().get_pos().as_secs_f64(), length: self.app_length };
+            self.service.follow_app_sound(number, Some(sounding));
         }
     }
 
@@ -1021,7 +1229,8 @@ impl Engine {
 
     fn show_playback(&mut self, playback: PlaybackState) {
         let old = std::mem::replace(&mut self.sendspin, playback);
-        if self.sendspin.playing && !old.playing && self.media_playing {
+        // An app's own sound is what plays then.
+        if self.sendspin.playing && !old.playing && self.media_playing && self.app_sound.is_none() {
             // The newest music wins.
             if let Some(speaker) = &self.speaker {
                 speaker.music().stop();
@@ -1096,12 +1305,55 @@ impl Engine {
         let phase = match self.phase {
             Phase::Idle => VoicePhase::Idle,
             Phase::Starting | Phase::Listening | Phase::FollowUp(_) => VoicePhase::Listening,
+            Phase::Dictating => VoicePhase::Dictating,
             Phase::Thinking => VoicePhase::Thinking,
             Phase::Speaking => VoicePhase::Speaking,
             Phase::Ringing => VoicePhase::Ringing,
         };
         self.service.show_voice(VoiceState { phase, heard: self.heard.clone(), reply: self.reply.clone(), note: self.note.clone(), connected: !self.subscribers.is_empty() });
     }
+}
+
+/// Without the noise of a float's last digits.
+fn tidy(value: f32) -> f64 {
+    (f64::from(value) * 1e4).round() / 1e4
+}
+
+/// How the entity is listed for Home Assistant.
+fn entity_listing(known: &AppEntity) -> (u16, Writer) {
+    let entity = &known.entity;
+    let base = Writer::new().string(1, &format!("{}_{}", known.app.replace(['.', '-'], "_"), entity.id)).fixed32(2, known.key).string(3, &known.name);
+    let (icon, unit, class) = (entity.icon.as_str(), entity.unit.as_str(), entity.class.as_str());
+    match entity.kind {
+        EntityKind::BinarySensor => (kind::LIST_BINARY_SENSOR, base.string(5, class).string(8, icon)),
+        // 1 makes it a measurement, which gets a history chart.
+        EntityKind::Sensor => (kind::LIST_SENSOR, base.string(5, icon).string(6, unit).uint(7, entity.decimals.into()).string(9, class).uint(10, 1)),
+        EntityKind::TextSensor => (kind::LIST_TEXT_SENSOR, base.string(5, icon).string(8, class)),
+        EntityKind::Switch => (kind::LIST_SWITCH, base.string(5, icon).string(9, class)),
+        EntityKind::Number => (kind::LIST_NUMBER, base.string(5, icon).float(6, entity.min).float(7, entity.max).float(8, entity.step).string(11, unit).string(13, class)),
+        EntityKind::Select => (kind::LIST_SELECT, entity.options.iter().fold(base.string(5, icon), |message, option| message.string(6, option))),
+        EntityKind::Button => (kind::LIST_BUTTON, base.string(5, icon).string(8, class)),
+    }
+}
+
+fn send_entity_state(connection: &Connection, known: &AppEntity) {
+    let state = &known.entity.state;
+    let base = Writer::new().fixed32(1, known.key);
+    // Null means unknown.
+    let missing = state.is_null();
+    let number = state.as_f64().unwrap_or_default() as f32;
+    let text = state.as_str().unwrap_or_default();
+    let on = state.as_bool().unwrap_or_default();
+    let (kind, message) = match known.entity.kind {
+        EntityKind::BinarySensor => (kind::BINARY_SENSOR_STATE, base.bool(2, on).bool(3, missing)),
+        EntityKind::Sensor => (kind::SENSOR_STATE, base.float(2, number).bool(3, missing)),
+        EntityKind::TextSensor => (kind::TEXT_SENSOR_STATE, base.string(2, text).bool(3, missing)),
+        EntityKind::Switch => (kind::SWITCH_STATE, base.bool(2, on).bool(4, missing)),
+        EntityKind::Number => (kind::NUMBER_STATE, base.float(2, number).bool(3, missing)),
+        EntityKind::Select => (kind::SELECT_STATE, base.string(2, text).bool(3, missing)),
+        EntityKind::Button => return,
+    };
+    connection.send(kind, message);
 }
 
 fn media_player() -> Writer {
@@ -1145,7 +1397,7 @@ fn download(address: &str, home_assistant: &str) -> Result<Vec<u8>, String> {
     result
 }
 
-fn fetch(address: &str) -> Result<Vec<u8>, String> {
+pub fn fetch(address: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
     if !(address.starts_with("http://") || address.starts_with("https://")) {
         return Err("Home Assistant sent an address that cannot be played".into());

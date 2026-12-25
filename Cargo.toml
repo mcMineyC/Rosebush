@@ -15,7 +15,11 @@ kiosk = ["slint/backend-linuxkms", "slint/backend-linuxkms-libinput", "slint/ren
 
 [dependencies]
 rosebush-protocol = { path = "protocol" }
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-18"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18"] }
+# Draws the Slint files of apps. Putting them into this window needs its internal parts, so the version has to be exact.
+slint-interpreter = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-18", "internal", "internal-json"] }
+i-slint-compiler = { version = "=1.19.1", default-features = false }
+ttf-parser = "0.25"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 log = "0.4"

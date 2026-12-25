@@ -1,0 +1,19 @@
+{
+  "id": "dev.rosebush.plant",
+  "name": "Plant",
+  "version": "1.0",
+  "api": 1,
+  "description": "Watches the soil of a plant and waters it.",
+  "icon": "icon.png",
+  "daemons": [
+    { "name": "main", "run": { "any": ["python3", "main.py"] } }
+  ],
+  "permissions": ["entities", "audio", "microphone", "notifications", "hardware"],
+  "widgets": [
+    { "id": "gauge", "name": "Moisture", "size": "small" },
+    { "id": "controls", "name": "Watering", "size": "medium" }
+  ],
+  "views": {
+    "gauge": { "file": "ui/gauge.slint", "component": "Gauge" }
+  }
+}

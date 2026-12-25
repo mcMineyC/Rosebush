@@ -254,12 +254,14 @@ impl Speaker {
         !self.chime.empty()
     }
 
-    pub fn play_music(&self, data: Vec<u8>) -> Result<(), String> {
+    /// Returns how long it is, if it says so.
+    pub fn play_music(&self, data: Vec<u8>) -> Result<Option<Duration>, String> {
         let music = decode(data)?;
+        let length = music.total_duration();
         self.music.stop();
         self.music.append(music);
         self.music.play();
-        Ok(())
+        Ok(length)
     }
 
     pub fn music(&self) -> &Player {
