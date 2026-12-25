@@ -8,7 +8,7 @@ mod service;
 mod mock;
 use driver::{act, after, down, mv, pinch, play, shot, tap, type_text, until, up};
 use mock::{Mock, TOKEN};
-use rosebud::{Agenda, Alerts, Clock, Home, Planner, Player, Setup, Voice, settings::Settings};
+use rosebud::{Agenda, Alerts, Clock, Home, Keyboard, Planner, Player, Setup, Voice, settings::Settings};
 use serde_json::json;
 use slint::{ComponentHandle, Model};
 use std::cell::RefCell;
@@ -102,6 +102,31 @@ fn main() {
         shot("02-refused"),
         with!(mock, after(5500, move |_| assert_eq!(mock.logins.load(Ordering::Relaxed), 1, "no retry with a refused token"))),
         act(|ui| ui.global::<Setup>().set_token("".into())),
+        // The keyboard on the screen: q, shift, a, s, 1, Backspace.
+        act(|ui| ui.global::<Keyboard>().set_enabled(true)),
+        act(|ui| tap(ui, 600., 240.)),
+        shot("02b-keyboard"),
+        act(|ui| [(56., 407.), (70., 513.), (104., 460.), (206., 460.), (56., 354.), (950., 513.)].iter().for_each(|&(x, y)| tap(ui, x, y))),
+        act(|ui| assert_eq!(ui.global::<Setup>().get_token(), "qAs")),
+        act(|ui| down(ui, 56., 407.)),
+        shot("02c-keyboard-popup"),
+        act(|ui| up(ui, 56., 407.)),
+        act(|ui| assert_eq!(ui.global::<Setup>().get_token(), "qAsq")),
+        // Without the number row, holding "w" types 2.
+        act(|ui| ui.global::<Keyboard>().set_number_row(false)),
+        act(|ui| down(ui, 158., 360.)),
+        after(700, |ui| up(ui, 158., 360.)),
+        act(|ui| assert_eq!(ui.global::<Setup>().get_token(), "qAsq2")),
+        shot("02d-keyboard-no-numbers"),
+        act(|ui| tap(ui, 42., 304.)),
+        shot("02e-keyboard-hidden"),
+        act(|ui| ui.global::<Setup>().set_section(6)),
+        shot("02f-keyboard-settings"),
+        act(|ui| {
+            ui.global::<Setup>().set_section(0);
+            ui.global::<Setup>().set_token("".into());
+            ui.global::<Keyboard>().set_enabled(false);
+        }),
         act(|ui| tap(ui, 600., 240.)),
         act(|ui| type_text(ui, TOKEN)),
         with!(mock, act(move |ui| {
@@ -227,7 +252,7 @@ fn main() {
     steps.push(act(|ui| tap(ui, 704., 216.)));
     steps.push(act(|ui| {
         assert!(ui.global::<Home>().get_popup_picking() && ui.global::<Home>().get_popup_has_pick(), "starts with the light's colour");
-        tap(ui, 516., 224.);
+        tap(ui, 609., 308.);
     }));
     steps.extend(calls(vec![("light.turn_on", json!({"entity_id": ["light.bed"], "hs_color": [90.0, 75.0]}))]));
     steps.push(shot("06b-new-preset"));
@@ -242,7 +267,7 @@ fn main() {
     steps.push(until("presets from elsewhere", |ui| ui.global::<Home>().get_popup_presets().row_count() == 1));
     // Without the right to change the registry it says so.
     steps.push(act(|ui| tap(ui, 576., 216.)));
-    steps.push(act(|ui| tap(ui, 640., 394.)));
+    steps.push(act(|ui| tap(ui, 776., 308.)));
     steps.extend(calls(vec![("light.turn_on", json!({"entity_id": ["light.bed"], "color_temp_kelvin": 4350}))]));
     steps.push(with!(mock, act(move |_| mock.refuse_services(true))));
     steps.push(act(|ui| tap(ui, 826., 476.)));
@@ -595,7 +620,7 @@ fn main() {
         act(|ui| tap(ui, 934., 286.)),
         act(|ui| tap(ui, 196., 454.)),
         shot("15-notification-settings-light"),
-        act(|ui| tap(ui, 196., 524.)),
+        act(|ui| tap(ui, 196., 492.)),
         shot("16-logs"),
         act(|ui| assert!(ui.global::<Setup>().get_logs().row_count() > 3)),
         // Another dashboard replaces the cards.

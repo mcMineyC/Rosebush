@@ -1,0 +1,162 @@
+import { MaterialPalette, Icon } from "@material";
+import { Label } from "tiles.slint";
+import { Keyboard } from "state.slint";
+import { AppIcons } from "icons.slint";
+import { Theme } from "theme.slint";
+
+enum Look { letter, function, accent }
+
+// What the key that is held down shows above it.
+global Preview {
+    in-out property <string> text;
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> width;
+}
+
+component KeyCap inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <string> name: root.text;
+    in property <Look> look: Look.letter;
+    // Another character for holding the key, shown small in its corner.
+    in property <string> hint;
+    in property <bool> preview;
+    in property <bool> repeats;
+    in property <bool> round;
+    in property <float> share: 1;
+    callback typed(text: string);
+
+    property <bool> held;
+    property <color> foreground: root.look == Look.accent ? MaterialPalette.on_primary : root.look == Look.function ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface;
+    property <color> face: root.look == Look.accent ? MaterialPalette.primary : root.look == Look.function ? MaterialPalette.secondary_container
+        : !Keyboard.borders ? transparent : Keyboard.dark ? MaterialPalette.surface_container_highest : MaterialPalette.surface_container_lowest;
+
+    function press() {
+        root.held = false;
+        if root.preview && Keyboard.popups {
+            Preview.x = root.absolute-position.x;
+            Preview.y = root.absolute-position.y;
+            Preview.width = root.width;
+            Preview.text = root.text;
+        }
+        if root.repeats { root.typed(root.text); }
+    }
+    function release(typing: bool) {
+        Preview.text = "";
+        if typing && !root.repeats && !root.held { root.typed(root.text); }
+    }
+
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: root.share;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { root.typed(root.text); }
+
+    Rectangle {
+        border-radius: root.round ? self.height / 2 : 9px;
+        background: root.face;
+        Rectangle { border-radius: parent.border-radius; background: area.pressed ? root.foreground.with-alpha(16%) : transparent; }
+    }
+    if root.icon.width > 0: Icon { width: 24px; source: root.icon; colorize: root.foreground; }
+    if root.icon.width == 0: Label { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: root.name; size: root.look == Look.letter && root.text == root.name ? 25px : root.look == Look.letter ? 14px : 18px; color: root.foreground; }
+    if root.hint != "": Label { x: root.width - 20px; y: 3px; text: root.hint; size: 13px; color: MaterialPalette.on_surface_variant; }
+
+    area := TouchArea {
+        // The gaps between the keys belong to them as well.
+        x: -3px; y: -3px; width: root.width + 6px; height: root.height + 6px;
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { root.press(); }
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.up { root.release(true); }
+            if event.kind == PointerEventKind.cancel { root.release(false); }
+        }
+    }
+    property <bool> slow: true;
+    Timer {
+        interval: root.slow ? 400ms : 60ms;
+        running: area.pressed && (root.repeats || (root.hint != "" && !root.held));
+        triggered => {
+            if root.repeats { root.slow = false; root.typed(root.text); }
+            else { root.held = true; Preview.text = root.preview && Keyboard.popups ? root.hint : ""; root.typed(root.hint); }
+        }
+    }
+    property <bool> down: area.pressed;
+    changed down => { if !root.down { root.slow = true; } }
+}
+
+// The keyboard at the bottom of the screen, in the manner of Gboard. The fields in Settings end above it.
+export component KeyboardPanel inherits Rectangle {
+    callback hide();
+
+    property <bool> symbols;
+    // 0 small letters, 1 one capital, 2 capitals.
+    property <int> shift;
+    property <[string]> digits: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
+    property <[string]> top: root.symbols ? ["@", "#", "$", "%", "&", "*", "(", ")", "+", "="] : ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"];
+    property <[string]> middle: root.symbols ? ["_", "-", ":", ";", "/", "\\", "'", "\"", "!"] : ["a", "s", "d", "f", "g", "h", "j", "k", "l"];
+    property <[string]> bottom: root.symbols ? ["?", "[", "]", "<", ">", "~", "|"] : ["z", "x", "c", "v", "b", "n", "m"];
+    // Without a number row, the digits stay in reach in the symbols.
+    property <bool> number-row: Keyboard.number-row || root.symbols;
+    property <length> key-height: root.number-row ? 46px : 59px;
+
+    pure function cased(text: string) -> string { root.shift > 0 ? text.to-uppercase() : text }
+    function type(text: string) {
+        Keyboard.key(text);
+        if root.shift == 1 { root.shift = 0; }
+    }
+
+    height: 320px;
+    background: MaterialPalette.surface_container;
+    TouchArea { }
+
+    keys := VerticalLayout {
+        x: (root.width - 1012px) / 2; width: 1012px;
+        padding-top: 4px; padding-bottom: 8px;
+        spacing: 7px;
+
+        HorizontalLayout {
+            height: 40px;
+            alignment: space-between;
+            KeyCap { width: 72px; icon: AppIcons.keyboard-hide; name: "Hide keyboard"; look: Look.letter; round: true; typed => { root.hide(); } }
+            if Keyboard.can-paste: KeyCap { width: 72px; icon: AppIcons.paste; name: "Paste"; look: Look.letter; round: true; typed => { Keyboard.paste(); } }
+        }
+        if root.number-row: HorizontalLayout {
+            height: root.key-height; spacing: 6px;
+            for letter in root.digits: KeyCap { text: letter; preview: true; typed(text) => { root.type(text); } }
+        }
+        HorizontalLayout {
+            height: root.key-height; spacing: 6px;
+            for letter[i] in root.top: KeyCap { text: root.cased(letter); hint: root.number-row ? "" : root.digits[i]; preview: true; typed(text) => { root.type(text); } }
+        }
+        HorizontalLayout {
+            height: root.key-height; spacing: 6px;
+            padding-left: 50px; padding-right: 50px;
+            for letter in root.middle: KeyCap { text: root.cased(letter); preview: true; typed(text) => { root.type(text); } }
+        }
+        HorizontalLayout {
+            height: root.key-height; spacing: 6px;
+            if !root.symbols: KeyCap { share: 1.5; icon: root.shift > 0 ? AppIcons.shift-filled : AppIcons.shift; name: root.shift == 2 ? "Capitals" : "Shift"; look: root.shift == 2 ? Look.accent : Look.function; typed => { root.shift = mod(root.shift + 1, 3); } }
+            if root.symbols: KeyCap { share: 1.5; text: "^"; look: Look.function; typed(text) => { root.type(text); } }
+            for letter in root.bottom: KeyCap { text: root.cased(letter); preview: true; typed(text) => { root.type(text); } }
+            KeyCap { share: 1.5; icon: AppIcons.backspace; text: Key.Backspace; name: "Backspace"; look: Look.function; repeats: true; typed(text) => { Keyboard.key(text); } }
+        }
+        HorizontalLayout {
+            height: root.key-height; spacing: 6px;
+            KeyCap { share: 1.5; name: root.symbols ? "ABC" : "?123"; look: Look.function; round: true; typed => { root.symbols = !root.symbols; root.shift = 0; } }
+            KeyCap { text: "/"; look: Look.function; preview: true; typed(text) => { root.type(text); } }
+            KeyCap { share: 5; text: " "; name: "English"; look: Look.letter; typed(text) => { root.type(text); } }
+            KeyCap { text: "."; look: Look.function; preview: true; typed(text) => { root.type(text); } }
+            KeyCap { share: 1.5; icon: AppIcons.keyboard-return; text: Key.Return; name: "Enter"; look: Look.accent; round: true; typed(text) => { Keyboard.key(text); root.hide(); } }
+        }
+    }
+
+    if Preview.text != "": Rectangle {
+        x: Preview.x - root.absolute-position.x - 4px;
+        y: Preview.y - root.absolute-position.y - self.height - 4px;
+        width: Preview.width + 8px; height: 58px;
+        border-radius: 14px;
+        background: MaterialPalette.secondary_container;
+        Label { width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; text: Preview.text; size: 32px; color: MaterialPalette.on_secondary_container; }
+    }
+}

@@ -57,6 +57,8 @@ pub struct Model {
     pub notify_action: String,
     /// The registry's options for each light that Home Assistant can keep any for. Colour presets are among them.
     pub light_options: HashMap<String, Value>,
+    /// The entities that choose the assistant of a voice satellite, by the hardware address of its device in lower case.
+    pub assistants: HashMap<String, String>,
     /// The id of the user whose token this is.
     pub user: String,
 }

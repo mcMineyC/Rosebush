@@ -49,8 +49,9 @@ export component NotificationPanel inherits Rectangle {
     TouchArea { clicked => { Alerts.panel-open = false; } }
 
     Rectangle {
-        x: root.width - self.width - 24px;
-        y: 18px;
+        // Below the bell, also on a wider screen.
+        x: (root.width + 1024px) / 2 - self.width - 24px;
+        y: (root.height - self.height) / 2;
         width: 520px;
         height: 564px;
         border-radius: Theme.corner-tile;

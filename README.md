@@ -69,9 +69,15 @@ working Assist pipeline with speech-to-text and text-to-speech.
    an administrator.
 2. Or by hand: in Home Assistant, open Settings, Devices & services, add the discovered ESPHome device
    "Rosebush" (or ESPHome with this device's address and port 6053) and enter the key from the same page.
+   Home Assistant reconnects by itself after that. When this display gets another address, for example on a
+   VPN, it tells Home Assistant within a minute or two. The VPN must let Home Assistant reach port 6053.
 3. Say the wake word and go straight on with your request; no sound plays in between. Or tap the talk
    button on the For you page and speak after the sound. When you have finished, tap the screen to get the
    answer without waiting for the silence to be noticed, or the cross to cancel.
+   Only the cross closes the conversation early.
+
+Settings, Voice also chooses which of Home Assistant's assistants (pipelines) answers this display. It is the same
+setting as "Assistant" on the ESPHome device's page.
 
 Say only "next" or "previous", with or without "song" or "track", to skip a track of the player shown on the Media page.
 Rosebush does this itself once Home Assistant has recognized the words, so do not expose this display's media players to Assist for it.
@@ -137,6 +143,20 @@ put them in the same area as the voice satellite. Whether skipping, shuffle and 
 The password goes over the network unencrypted. It allows controlling the music and nothing else. To turn
 this off, set `enabled` under `remote` to `false` and restart `rosebush`.
 
+## Keyboard
+
+Tap a text field to type on the screen. Settings, Keyboard has the number row, key borders and popups. The keyboard is
+on by default on the Pi and on Android, and off on a computer. When it is off, Android's own keyboard takes over.
+
+## Android
+
+    scripts/android.sh
+    adb install -r dist/rosebush.apk
+
+Needs Android Studio with an NDK, `rustup target add aarch64-linux-android`, and a 64-bit phone with Android 9 or newer.
+The app holds both the display and the service. It calls itself "Rosebush phone" in Home Assistant.
+For the emulator on an Intel Mac, use `scripts/android.sh x86_64-linux-android`.
+
 ## Put it on the Pi
 
 Needs 64-bit Raspberry Pi OS Lite (Bookworm or newer) with SSH on. Build `dist/rosebud` and `dist/rosebush` first, as described below.
@@ -194,6 +214,7 @@ These open a window and touch it by themselves. Leave it alone meanwhile.
     PYTHON=<python with aioesphomeapi and aiosendspin[server]> cargo run --example sendspin_check -- screenshots
 
 - `ui_check` uses sample data, `e2e_check` a stand-in Home Assistant.
+- `satellite_check` checks that Home Assistant is told a new address, and the choice of assistant; run it again with `-- never-added`.
 - `voice_check` uses Home Assistant's own ESPHome library as the other side. It needs macOS, ffmpeg and
   [BlackHole 2ch](https://existential.audio/blackhole/).
 - `sendspin_check` uses Music Assistant's Sendspin library as the server and needs the same things.

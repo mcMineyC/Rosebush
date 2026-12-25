@@ -24,11 +24,31 @@ pub struct Settings {
     pub return_after_minutes: u32,
     pub do_not_disturb: bool,
     pub device_brightness: f32,
+    /// Where Home Assistant last reached the voice satellite. Empty until it was added once.
+    pub voice_address: String,
+    pub keyboard: Keyboard,
     pub entities: Entities,
     /// What this version does not know. Before rosebush existed, its settings were here, and it
     /// still takes them over at its first start.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The keyboard on the screen.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Keyboard {
+    pub enabled: bool,
+    pub number_row: bool,
+    pub borders: bool,
+    pub popups: bool,
+}
+
+impl Default for Keyboard {
+    fn default() -> Self {
+        // A computer has a real one.
+        Self { enabled: cfg!(any(target_os = "android", feature = "kiosk")), number_row: true, borders: true, popups: true }
+    }
 }
 
 /// Which Home Assistant entity fills each fixed tile. Empty picks one automatically.
@@ -59,6 +79,8 @@ impl Default for Settings {
             return_after_minutes: 2,
             do_not_disturb: false,
             device_brightness: 100.0,
+            voice_address: String::new(),
+            keyboard: Keyboard::default(),
             entities: Entities::default(),
             other: Default::default(),
         }

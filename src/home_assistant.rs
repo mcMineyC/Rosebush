@@ -145,9 +145,9 @@ impl Client {
         answer["webhook_id"].as_str().map(str::to_owned).ok_or_else(|| "Home Assistant did not finish the registration".into())
     }
 
-    /// Adds an ESPHome device the way the dialog in Home Assistant does. Needs an administrator's token.
-    pub fn add_esphome_device(&self, port: u16, key: &str) -> Result<(), String> {
-        let host = self.own_address()?;
+    /// Adds an ESPHome device the way the dialog in Home Assistant does, or tells it the new address of one that it has.
+    /// Needs an administrator's token.
+    pub fn add_esphome_device(&self, host: &str, port: u16, key: &str) -> Result<(), String> {
         let flows = format!("{}/api/config/config_entries/flow", self.base_url);
         let mut step = self.post_flow(&flows, &json!({"handler": "esphome", "show_advanced_options": false}))?;
         let flow = format!("{flows}/{}", step["flow_id"].as_str().ok_or("Home Assistant did not start the setup")?);
@@ -186,7 +186,7 @@ impl Client {
     }
 
     /// This device's address as seen on the way to Home Assistant.
-    fn own_address(&self) -> Result<String, String> {
+    pub fn own_address(&self) -> Result<String, String> {
         let url = reqwest::Url::parse(&self.base_url).map_err(|error| error.to_string())?;
         let address = url.socket_addrs(|| None).map_err(|error| error.to_string())?.into_iter().next().ok_or("Home Assistant has no address")?;
         let stream = std::net::TcpStream::connect_timeout(&address, TIMEOUT).map_err(|error| format!("Could not reach Home Assistant: {error}"))?;
