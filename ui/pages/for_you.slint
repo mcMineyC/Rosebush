@@ -1,7 +1,8 @@
 import { MaterialPalette, Icon, FilledIconButton } from "@material";
 import { SliderTile, ClimateTile, Tile, Card, Label } from "../tiles.slint";
 import { DashboardTile } from "../dashboard_tile.slint";
-import { Home, Clock, Player, Agenda, Planner } from "../state.slint";
+import { AppViewArea } from "../app_view.slint";
+import { Home, Clock, Player, Agenda, Planner, Apps } from "../state.slint";
 import { AppIcons } from "../icons.slint";
 import { Theme } from "../theme.slint";
 
@@ -45,63 +46,82 @@ export component ForYouPage {
     callback open-media;
     callback open-today;
 
-    Card {
-        x: 0; y: 0; width: 392px; height: 232px;
-        clickable: true;
-        background: MaterialPalette.primary_container;
-        foreground: MaterialPalette.on_primary_container;
-        clicked => { root.open-today(); }
-        Label { x: 24px; y: 20px; text: Clock.greeting + ", Jedi"; size: 18px; color: MaterialPalette.on_primary_container; }
-        Label { x: 22px; y: 38px; text: Clock.time; size: 100px; weight: Theme.medium; color: MaterialPalette.on_primary_container; }
-        Label { x: 24px; y: 158px; text: Clock.weekday + ", " + Clock.date; size: 20px; color: MaterialPalette.on_primary_container; }
-        if Agenda.weather != "": Icon { x: 24px; y: 190px; width: 24px; source: Agenda.sunny ? AppIcons.light-mode : AppIcons.thermostat; colorize: MaterialPalette.on_primary_container; }
-        Label { x: 56px; y: 191px; width: 136px; text: Agenda.weather; size: 18px; color: MaterialPalette.on_primary_container; }
-        if Agenda.alarm != "": Icon { x: 196px; y: 190px; width: 24px; source: AppIcons.alarm; colorize: MaterialPalette.on_primary_container; }
-        Label { x: 228px; y: 191px; text: Agenda.alarm; size: 18px; color: MaterialPalette.on_primary_container; }
-    }
-    if Home.favourites.length == 0: SliderTile {
-        x: 408px; y: 0; width: 224px; height: 232px;
-        icon: AppIcons.lightbulb; title: Home.light-name; value: Home.lights-level; on: Home.lights-on; available: Home.light-available;
-        switched(on) => { Home.switch-light(Home.light-entity, on); }
-        level-set(level) => { Home.set-level(Home.light-entity, level); }
-        held => { Home.open-light(Home.light-entity, Home.light-name, Home.lights-on, Home.lights-level); }
-    }
-    if Home.favourites.length == 0: ClimateTile { x: 648px; y: 0; width: 224px; height: 232px; target: Home.target-temperature; minimum: Home.target-minimum; maximum: Home.target-maximum; available: Home.climate-available; status: Home.climate-status;
-        target-set(target) => { Home.set-temperature(target); }
-    }
-    // One alone takes the place of both.
-    for tile[i] in Home.favourites: DashboardTile {
-        x: 408px + i * 240px; y: 0; width: Home.favourites.length > 1 ? 224px : 464px; height: 232px;
-        tile: tile;
-    }
+    // The widgets of apps lie below the cards, which only scroll when there are any.
+    Flickable {
+        width: 100%;
+        height: 100%;
+        interactive: Apps.widgets.length > 0;
+        content-width: self.width;
+        content-height: Apps.widgets.length > 0 ? 444px + Apps.widgets-height + 84px : self.height;
 
-    Card {
-        x: 0; y: 248px; width: 392px; height: 180px;
-        clickable: true;
-        background: MaterialPalette.surface_container_highest;
-        clicked => { root.open-media(); }
-        Label { x: 24px; y: 22px; width: 300px; text: Player.title; size: 24px; weight: Theme.medium; }
-        Label { x: 24px; y: 58px; width: 340px; text: Player.artist; size: 18px; color: MaterialPalette.on_surface_variant; }
-        Icon { x: 344px; y: 24px; width: 24px; source: AppIcons.music-note; colorize: MaterialPalette.on_surface; }
-        FilledIconButton {
-            x: 24px; y: 104px; width: 56px; height: 56px;
-            icon: Player.playing ? AppIcons.pause : AppIcons.play-arrow;
-            accessible-label: Player.playing ? "Pause" : "Play";
-            enabled: Player.available;
-            clicked => { Player.play-pause(); }
+        Card {
+            x: 0; y: 0; width: 392px; height: 232px;
+            clickable: true;
+            background: MaterialPalette.primary_container;
+            foreground: MaterialPalette.on_primary_container;
+            clicked => { root.open-today(); }
+            Label { x: 24px; y: 20px; text: Clock.greeting + ", Jedi"; size: 18px; color: MaterialPalette.on_primary_container; }
+            Label { x: 22px; y: 38px; text: Clock.time; size: 100px; weight: Theme.medium; color: MaterialPalette.on_primary_container; }
+            Label { x: 24px; y: 158px; text: Clock.weekday + ", " + Clock.date; size: 20px; color: MaterialPalette.on_primary_container; }
+            if Agenda.weather != "": Icon { x: 24px; y: 190px; width: 24px; source: Agenda.sunny ? AppIcons.light-mode : AppIcons.thermostat; colorize: MaterialPalette.on_primary_container; }
+            Label { x: 56px; y: 191px; width: 136px; text: Agenda.weather; size: 18px; color: MaterialPalette.on_primary_container; }
+            if Agenda.alarm != "": Icon { x: 196px; y: 190px; width: 24px; source: AppIcons.alarm; colorize: MaterialPalette.on_primary_container; }
+            Label { x: 228px; y: 191px; text: Agenda.alarm; size: 18px; color: MaterialPalette.on_primary_container; }
         }
-        Label { x: 96px; y: 122px; text: !Player.available ? "" : Player.playing ? "Now playing" : "Paused"; size: 18px; }
+        if Home.favourites.length == 0: SliderTile {
+            x: 408px; y: 0; width: 224px; height: 232px;
+            icon: AppIcons.lightbulb; title: Home.light-name; value: Home.lights-level; on: Home.lights-on; available: Home.light-available;
+            switched(on) => { Home.switch-light(Home.light-entity, on); }
+            level-set(level) => { Home.set-level(Home.light-entity, level); }
+            held => { Home.open-light(Home.light-entity, Home.light-name, Home.lights-on, Home.lights-level); }
+        }
+        if Home.favourites.length == 0: ClimateTile { x: 648px; y: 0; width: 224px; height: 232px; target: Home.target-temperature; minimum: Home.target-minimum; maximum: Home.target-maximum; available: Home.climate-available; status: Home.climate-status;
+            target-set(target) => { Home.set-temperature(target); }
+        }
+        // One alone takes the place of both.
+        for tile[i] in Home.favourites: DashboardTile {
+            x: 408px + i * 240px; y: 0; width: Home.favourites.length > 1 ? 224px : 464px; height: 232px;
+            tile: tile;
+        }
+
+        Card {
+            x: 0; y: 248px; width: 392px; height: 180px;
+            clickable: true;
+            background: MaterialPalette.surface_container_highest;
+            clicked => { root.open-media(); }
+            Label { x: 24px; y: 22px; width: 300px; text: Player.title; size: 24px; weight: Theme.medium; }
+            Label { x: 24px; y: 58px; width: 340px; text: Player.artist; size: 18px; color: MaterialPalette.on_surface_variant; }
+            Icon { x: 344px; y: 24px; width: 24px; source: AppIcons.music-note; colorize: MaterialPalette.on_surface; }
+            FilledIconButton {
+                x: 24px; y: 104px; width: 56px; height: 56px;
+                icon: Player.playing ? AppIcons.pause : AppIcons.play-arrow;
+                accessible-label: Player.playing ? "Pause" : "Play";
+                enabled: Player.available;
+                clicked => { Player.play-pause(); }
+            }
+            Label { x: 96px; y: 122px; text: !Player.available ? "" : Player.playing ? "Now playing" : "Paused"; size: 18px; }
+        }
+        Card {
+            // Takes the place of the routines when there are none.
+            x: 408px; y: 248px; width: Home.routines.length > 0 ? 224px : 464px; height: 180px;
+            clickable: true;
+            background: MaterialPalette.secondary_container;
+            clicked => { Planner.opened(); Planner.open = true; }
+            Label { x: 20px; y: 22px; text: "UP NEXT"; size: 14px; weight: Theme.medium; color: MaterialPalette.on_secondary_container; }
+            Icon { x: parent.width - 44px; y: 20px; width: 24px; source: AppIcons.today; colorize: MaterialPalette.on_secondary_container; }
+            Label { x: 20px; y: 50px; text: Agenda.next-time; size: 28px; weight: Theme.medium; color: MaterialPalette.on_secondary_container; }
+            Label { x: 20px; y: 126px; width: parent.width - 40px; text: Agenda.next-title; size: 20px; color: MaterialPalette.on_secondary_container; }
+        }
+        if Home.routines.length > 0: RoutinesCard { x: 648px; y: 248px; width: 224px; height: 180px; }
+
+        for widget in Apps.widgets: Card {
+            x: widget.x; y: 444px + widget.y; width: widget.width; height: 180px;
+            border-radius: Theme.corner-tile;
+            clickable: true;
+            clicked => { Apps.open(widget.content.app); }
+            accessible-role: groupbox;
+            accessible-label: widget.title;
+            AppViewArea { width: 100%; height: 100%; border-radius: Theme.corner-tile; content: widget.content; }
+        }
     }
-    Card {
-        // Takes the place of the routines when there are none.
-        x: 408px; y: 248px; width: Home.routines.length > 0 ? 224px : 464px; height: 180px;
-        clickable: true;
-        background: MaterialPalette.secondary_container;
-        clicked => { Planner.opened(); Planner.open = true; }
-        Label { x: 20px; y: 22px; text: "UP NEXT"; size: 14px; weight: Theme.medium; color: MaterialPalette.on_secondary_container; }
-        Icon { x: parent.width - 44px; y: 20px; width: 24px; source: AppIcons.today; colorize: MaterialPalette.on_secondary_container; }
-        Label { x: 20px; y: 50px; text: Agenda.next-time; size: 28px; weight: Theme.medium; color: MaterialPalette.on_secondary_container; }
-        Label { x: 20px; y: 126px; width: parent.width - 40px; text: Agenda.next-title; size: 20px; color: MaterialPalette.on_secondary_container; }
-    }
-    if Home.routines.length > 0: RoutinesCard { x: 648px; y: 248px; width: 224px; height: 180px; }
 }

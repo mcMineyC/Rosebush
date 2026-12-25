@@ -1,21 +1,28 @@
 # Handoff
 
-As of December 22, 2026, branch `main`. How to set up, use and test
+As of December 24, 2026, branch `main`. How to set up, use and test
 everything is in `README.md`; this file holds only what is not there.
 
 ## Status
 
 - Goal: a working prototype, in theory on a Raspberry Pi, tested in full on a Mac.
 - On the Mac: works against the real Home Assistant, voice included. After all branches were
-  merged, the unit tests, `ui_check`, `e2e_check`, `voice_check` and `sendspin_check` pass.
+  merged, the unit tests, `ui_check`, `e2e_check`, `satellite_check`, `apps_check`, `voice_check` and `sendspin_check` pass.
 - On a Pi: never built or run. `dist/rosebush` dates from December 21, before the split into two
   programs, and `dist/rosebud` does not exist. Build both before running `scripts/deploy.sh`.
-- Everything is merged into `main`. The repository has no remote, so this Mac holds the only copy.
+- Everything is merged into `main`, which is on GitHub as the private repository `mcMineyC/Rosebush`.
 
 Sessions share one working folder. Look at `git status` and `git diff` before staging, and stage files by
 name. Commit `f126bf0` holds two features because this was missed once.
 
+Apps that people drop in are described in `docs/apps.md`.
+`e2e_check` failed three times in a row on December 24 because the on-screen keyboard did not appear, then passed twice with
+the same program. The cause is not known; perhaps its window did not have the focus.
+
 ## Left to do
+
+- Try `transcribe` of an app with real speech.
+- Try apps on the Pi: GPIO and USB, and how long the Slint views of apps take to compile.
 
 - Build for the Pi and try it there: speed, touch, sound devices, wake word.
 - Try Sendspin with a real Music Assistant, and uploading a sound from a real phone.
@@ -37,6 +44,9 @@ name. Commit `f126bf0` holds two features because this was missed once.
 - Settings pages inherit `Page` in `ui/settings.slint`. After adding a row, update `end`, or it cannot be scrolled to.
 - `material-1.1.0/ui/components/slider.slint` has one local change, marked in the file. Without it, a quick
   swipe on a slider inside a scrolling page counts as a tap. Keep it when updating the library.
+- `slint`, `slint-interpreter` and `i-slint-compiler` are pinned to one version, because the Slint views of apps need experimental parts of
+  them. Update all three together, and `set_edition` in `src/embed.rs`.
+- `docs/apps.md` is tested: its JSON examples must parse, and its first app must run.
 - Run `sendspin_check` alone. It records what it plays, and missed a sound once while `e2e_check` ran.
 - `cargo build --workspace --examples --tests` does not build `target/debug/rosebush` and `rosebud` themselves.
 - `daemon/src/remote.rs` speaks just enough of the MPD protocol for Home Assistant's integration, which connects

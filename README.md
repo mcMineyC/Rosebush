@@ -143,6 +143,21 @@ put them in the same area as the voice satellite. Whether skipping, shuffle and 
 The password goes over the network unencrypted. It allows controlling the music and nothing else. To turn
 this off, set `enabled` under `remote` to `false` and restart `rosebush`.
 
+## Apps
+
+![An open app](docs/apps.png)
+
+Drop the zip file of an app into `~/.local/share/rosebush/apps/drop`. Then open Settings, Apps to see what it wants to do, and allow it.
+
+- The Apps page has all apps. An open app fills the page, or the whole screen.
+- Settings, Apps shows version and state, and stops, starts and uninstalls them.
+- Apps can put widgets on the For you page and entities into Home Assistant, and use hardware on USB and GPIO.
+- They run as ordinary programs without a sandbox, so only install those you trust. They do not run on Android.
+
+To try one: `scripts/pack_app.py examples/apps/plant ~/.local/share/rosebush/apps/drop/`
+
+[docs/apps.md](docs/apps.md) explains how they work and how to write one, with all messages.
+
 ## Keyboard
 
 Tap a text field to type on the screen. Settings, Keyboard has the number row, key borders and popups. The keyboard is
@@ -195,6 +210,8 @@ A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
   voice satellite with timers and media player (`daemon/src/voice/`),
   the Sendspin player (`daemon/src/sendspin.rs`), the media controls (`daemon/src/remote.rs`) and the upload page (`daemon/src/upload.rs`).
   It runs without the display and keeps its settings in `daemon.json` beside `settings.json`. Sounds and wake words are in `assets/voice/`, with their licences.
+- `daemon/src/apps/`: installs and runs apps. `src/apps.rs` shows them, `src/layout.rs` arranges their views, `src/embed.rs` runs their
+  Slint files, `ui/toolkit.slint` is what those can import. `sdk/python/` and `examples/apps/` are for those who write apps.
 - `src/companion.rs`: notifications through Home Assistant's `mobile_app` integration.
 - `ui/calendar.slint`: the calendar card.
 - `src/icons.rs`, `assets/icons/`: icon names and fonts, with the licence.
@@ -211,11 +228,13 @@ These open a window and touch it by themselves. Leave it alone meanwhile.
     cargo run --example ui_check -- screenshots
     cargo run --example e2e_check -- screenshots
     PYTHON=<python with aioesphomeapi> cargo run --example voice_check -- screenshots
+    PYTHON=<python with aioesphomeapi> cargo run --example apps_check -- screenshots
     PYTHON=<python with aioesphomeapi and aiosendspin[server]> cargo run --example sendspin_check -- screenshots
 
 - `ui_check` uses sample data, `e2e_check` a stand-in Home Assistant.
 - `satellite_check` checks that Home Assistant is told a new address, and the choice of assistant; run it again with `-- never-added`.
 - `voice_check` uses Home Assistant's own ESPHome library as the other side. It needs macOS, ffmpeg and
   [BlackHole 2ch](https://existential.audio/blackhole/).
+- `apps_check` installs and uses the example app, and needs the same things.
 - `sendspin_check` uses Music Assistant's Sendspin library as the server and needs the same things.
-  Do not run it together with `voice_check`: both play into BlackHole.
+  Do not run it together with `voice_check`: both play into BlackHole. The same goes for `apps_check`.

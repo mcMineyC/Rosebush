@@ -116,6 +116,7 @@ impl Mock {
             (home.events.len(), home.cut)
         };
         let (mut states_id, mut browser_id, mut push_id) = (Value::Null, Value::Null, Value::Null);
+        let (mut run_id, mut heard) = (Value::Null, 0);
         loop {
             let waiting = {
                 let home = self.home.lock().unwrap();
@@ -137,6 +138,17 @@ impl Mock {
             }
             let message = match socket.read() {
                 Ok(Message::Text(text)) => serde_json::from_str::<Value>(&text)?,
+                // Speech for `assist_pipeline/run`. It ends with an empty message, or when this has heard enough.
+                Ok(Message::Binary(sound)) => {
+                    assert_eq!(sound[0], 7, "the number of the run");
+                    heard += sound.len() - 1;
+                    if !run_id.is_null() && (sound.len() == 1 || heard > 3 * 32_000) {
+                        send(&mut socket, json!({"id": run_id, "type": "event", "event": {"type": "stt-vad-end", "data": {}}}))?;
+                        send(&mut socket, json!({"id": run_id, "type": "event", "event": {"type": "stt-end", "data": {"stt_output": {"text": " Repot it in spring."}}}}))?;
+                        run_id = Value::Null;
+                    }
+                    continue;
+                }
                 Ok(_) => continue,
                 Err(tungstenite::Error::Io(error)) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
                 Err(error) => return Err(error.into()),
@@ -198,6 +210,17 @@ impl Mock {
                     Ok(Value::Null)
                 }
                 "browser_mod/register" => continue,
+                "assist_pipeline/pipeline/list" => Ok(json!({"preferred_pipeline": "two", "pipelines": [
+                    {"id": "one", "tts_engine": "tts.other", "tts_language": "de", "tts_voice": null},
+                    {"id": "two", "tts_engine": "tts.mock", "tts_language": "en-GB", "tts_voice": "alba"},
+                ]})),
+                "assist_pipeline/run" => {
+                    assert_eq!((&message["start_stage"], &message["end_stage"]), (&json!("stt"), &json!("stt")));
+                    send(&mut socket, json!({"id": id, "type": "result", "success": true, "result": null}))?;
+                    send(&mut socket, json!({"id": id, "type": "event", "event": {"type": "run-start", "data": {"runner_data": {"stt_binary_handler_id": 7}}}}))?;
+                    (run_id, heard) = (id, 0);
+                    continue;
+                }
                 _ => Err("Unknown command"),
             };
             let answer = match result {
@@ -296,6 +319,9 @@ impl Mock {
                 json!({"flow_id": "f1", "type": "create_entry", "title": "Rosebush"})
             };
             ("200 OK", "application/json", answer.to_string().into_bytes())
+        } else if path == "/api/tts_get_url" {
+            self.home.lock().unwrap().calls.push(("tts".into(), serde_json::from_slice(&body).unwrap_or_default()));
+            ("200 OK", "application/json", json!({"url": "http://192.0.2.1:8123/api/tts_proxy/chime.flac", "path": "/api/tts_proxy/chime.flac"}).to_string().into_bytes())
         } else if path == "/api/mobile_app/registrations" {
             let data: Value = serde_json::from_slice(&body).unwrap_or_default();
             assert_eq!(data["app_data"]["push_websocket_channel"], true);

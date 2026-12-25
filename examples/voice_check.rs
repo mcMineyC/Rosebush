@@ -111,7 +111,7 @@ fn main() {
         // Choose the sound devices.
         until("missing microphone", |ui| ui.global::<Voice>().get_note() == "There is no microphone called Unplugged"),
         act(|ui| tap(ui, 920., 46.)),
-        act(|ui| tap(ui, 196., 244.)),
+        act(|ui| tap(ui, 196., 226.)),
         to_the_end(),
         shot("voice-11-sound"),
         after(600, |ui| tap(ui, 700., 370.)),
@@ -252,7 +252,7 @@ fn main() {
         send("end"),
         idle(),
         act(|ui| tap(ui, 920., 46.)),
-        act(|ui| tap(ui, 196., 314.)),
+        act(|ui| tap(ui, 196., 283.)),
         shot("voice-08-settings"),
         act(|ui| tap(ui, 934., 286.)),
         act(|_| assert!(saved().microphone_muted)),

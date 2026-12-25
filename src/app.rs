@@ -1,5 +1,7 @@
 //! Connects the window to the settings, the notifications and Home Assistant.
+use crate::apps::Apps;
 use crate::daemon::{Daemon, Message};
+use crate::embed::Look;
 use crate::home_assistant::Client;
 use crate::icons::Icon;
 use crate::model::{self, Connection, DayEvent, Media, Model, View};
@@ -70,7 +72,8 @@ pub struct App {
     save_timer: Timer,
     clock_timer: Timer,
     showing: Cell<bool>,
-    daemon: Daemon,
+    daemon: Rc<Daemon>,
+    apps: Rc<Apps>,
     /// What rosebush last said about itself.
     service: RefCell<ServiceSettings>,
     /// What plays through Sendspin.
@@ -100,6 +103,7 @@ impl App {
             NotificationStore::default()
         });
         let shared = Shared::new(ui.as_weak());
+        let daemon = Rc::new(Daemon::start(ui.as_weak()));
         let app = Rc::new(Self {
             ui: ui.as_weak(),
             notifications: RefCell::new(notifications),
@@ -117,7 +121,8 @@ impl App {
             save_timer: Timer::default(),
             clock_timer: Timer::default(),
             showing: Cell::new(false),
-            daemon: Daemon::start(ui.as_weak()),
+            apps: Apps::start(ui, daemon.clone()),
+            daemon,
             service: RefCell::default(),
             playback: RefCell::default(),
             cover: RefCell::default(),
@@ -355,6 +360,7 @@ impl App {
 
     fn show_theme(&self, ui: &MainWindow, settings: &Settings) {
         let schemes = theme::schemes_from_seed(&settings.theme_seed).unwrap_or_else(|| self.built_in_schemes.clone());
+        self.apps.set_look(Look { schemes: theme::to_value(&schemes), dark: settings.dark_mode });
         ui.global::<MaterialPalette>().set_schemes(schemes);
     }
 
@@ -428,6 +434,7 @@ impl App {
                     self.show_cover(ui, Vec::new());
                     self.show_playback(ui, PlaybackState::default());
                     Self::show_upload(ui, "", "");
+                    self.apps.clear();
                 }
                 Message::Event(Event::Settings(service)) => {
                     if service.version != VERSION {
@@ -463,6 +470,13 @@ impl App {
                     voice.set_speakers(list(speakers));
                 }
                 Message::Event(Event::Upload { address, problem }) => Self::show_upload(ui, &address, &problem),
+                Message::Event(Event::Apps { apps }) => self.apps.show_list(apps),
+                Message::Event(Event::AppView { app, view, root }) => self.apps.show_view(app, view, root),
+                Message::Event(Event::AppProperties { app, global, values }) => self.apps.set_properties(app, global, values),
+                Message::Event(Event::AppDialog { app, dialog }) => self.apps.ask(app, dialog),
+                Message::Event(Event::AppDialogClosed { app, dialog }) => self.apps.close_dialog(&app, dialog),
+                Message::Event(Event::AppNotification { message, tag, .. }) if message.is_empty() => self.change_notifications(ui, |store| store.clear_tag(&tag)),
+                Message::Event(Event::AppNotification { title, message, tag }) => self.receive(ui, Notification { tag, ..Notification::new(&title, &message, "app") }),
                 Message::Event(Event::Log { time, level, text }) => logging::add(time, &level, &text),
             }
         }
@@ -480,12 +494,13 @@ impl App {
     fn show_conversation(ui: &MainWindow, state: &VoiceState) {
         let phase = match state.phase {
             VoicePhase::Idle => "",
-            VoicePhase::Listening => "listening",
+            VoicePhase::Listening | VoicePhase::Dictating => "listening",
             VoicePhase::Thinking => "thinking",
             VoicePhase::Speaking => "speaking",
             VoicePhase::Ringing => "ringing",
         };
         let voice = ui.global::<Voice>();
+        voice.set_dictating(state.phase == VoicePhase::Dictating);
         voice.set_phase(phase.into());
         voice.set_heard(state.heard.as_str().into());
         voice.set_reply(state.reply.as_str().into());

@@ -1,0 +1,94 @@
+// The Apps page: all apps, or the open one in a rounded frame.
+import { MaterialPalette, StateLayerArea, TonalIconButton, FilledButton, TonalButton } from "@material";
+import { Label, Glyph } from "../tiles.slint";
+import { AppViewArea, AppIcon } from "../app_view.slint";
+import { Apps, AppEntry } from "../state.slint";
+import { AppIcons } from "../icons.slint";
+import { Theme } from "../theme.slint";
+
+component AppButton inherits Rectangle {
+    in property <AppEntry> entry;
+    callback clicked;
+    border-radius: Theme.corner-xl;
+    accessible-role: button;
+    accessible-label: root.entry.name + ", " + root.entry.status-text;
+    accessible-action-default => { root.clicked(); }
+    StateLayerArea { width: 100%; height: 100%; border_radius: root.border-radius; color: MaterialPalette.on_surface; clicked => { root.clicked(); } }
+    AppIcon { x: (root.width - self.width) / 2; y: 14px; width: 80px; entry: root.entry; }
+    Label { x: 4px; y: 100px; width: root.width - 8px; horizontal-alignment: center; text: root.entry.name; }
+    // A dot for running apps, words for those that need someone.
+    if root.entry.status == "running": Rectangle { x: (root.width - self.width) / 2; y: 126px; width: 8px; height: 8px; border-radius: 4px; background: MaterialPalette.primary; }
+    if root.entry.status != "running": Label { x: 4px; y: 121px; width: root.width - 8px; horizontal-alignment: center; text: root.entry.status-text; size: 13px; color: root.entry.status == "crashed" ? MaterialPalette.error : MaterialPalette.on_surface_variant; }
+}
+
+component Review inherits Flickable {
+    content-width: self.width;
+    content-height: max(self.height, list.preferred-height);
+    list := VerticalLayout {
+        x: 0; y: 0; width: root.width;
+        padding: 32px; spacing: 12px; alignment: start;
+        Label { text: "Allow " + Apps.current.name + "?"; size: 28px; weight: Theme.medium; }
+        if Apps.current.description != "": Label { text: Apps.current.description; wrap: word-wrap; color: MaterialPalette.on_surface_variant; }
+        if Apps.current.permissions.length > 0: Label { text: "It wants to:"; color: MaterialPalette.on_surface_variant; }
+        for permission in Apps.current.permissions: HorizontalLayout {
+            height: 28px; spacing: 12px;
+            Rectangle { width: 24px; Glyph { width: 24px; glyph: "\u{f012c}"; font: "Material Design Icons"; color: MaterialPalette.primary; } }
+            Label { vertical-alignment: center; text: permission; }
+        }
+        Label { text: "An app runs programs of its own on this device. Allow it only if you trust where it comes from."; size: 14px; wrap: word-wrap; color: MaterialPalette.on_surface_variant; }
+        HorizontalLayout {
+            height: 48px; alignment: start;
+            FilledButton { text: "Allow"; clicked => { Apps.command(Apps.current.id, "allow"); } }
+        }
+    }
+}
+
+export component AppsPage inherits Rectangle {
+    property <bool> full: Apps.full-screen;
+    background: root.full ? MaterialPalette.background : transparent;
+    if root.full: TouchArea { }
+
+    if Apps.current.id == "" && Apps.items.length == 0: VerticalLayout {
+        width: 100%; height: 428px; alignment: center; spacing: 12px;
+        Rectangle { height: 64px; Glyph { width: 64px; glyph: "\u{f1355}"; font: "Material Design Icons"; color: MaterialPalette.primary; } }
+        Label { horizontal-alignment: center; text: "No apps yet"; size: 24px; weight: Theme.medium; }
+        Label { horizontal-alignment: center; text: "Copy an app's zip file to the folder apps/drop in Rosebush's data folder."; color: MaterialPalette.on_surface_variant; }
+    }
+    if Apps.current.id == "" && Apps.items.length > 0: Flickable {
+        content-width: self.width;
+        content-height: max(self.height, ceil(Apps.items.length / 6) * 160px);
+        for entry[i] in Apps.items: AppButton {
+            x: mod(i, 6) * 146px; y: floor(i / 6) * 160px; width: 142px; height: 152px;
+            entry: entry;
+            clicked => { Apps.open(entry.id); }
+        }
+    }
+    if Apps.current.id != "": Rectangle {
+        TonalIconButton { x: root.full ? 8px : 0px; y: root.full ? 8px : 0px; width: 48px; height: 48px; icon: AppIcons.chevron-left; accessible-label: "All apps"; clicked => { Apps.leave(); } }
+        AppIcon { x: root.full ? 68px : 60px; y: root.full ? 14px : 6px; width: 36px; entry: Apps.current; }
+        Label { x: root.full ? 116px : 108px; y: 0; width: 560px; height: root.full ? 64px : 48px; vertical-alignment: center; text: Apps.current.name; size: 24px; weight: Theme.medium; }
+        Rectangle {
+            x: parent.width - (root.full ? 56px : 48px); y: root.full ? 8px : 0px; width: 48px; height: 48px;
+            border-radius: 24px;
+            background: MaterialPalette.secondary_container;
+            accessible-role: button;
+            accessible-label: root.full ? "Leave full screen" : "Full screen";
+            accessible-action-default => { Apps.full-screen = !Apps.full-screen; Apps.moved(); }
+            StateLayerArea { width: 100%; height: 100%; border_radius: 24px; color: MaterialPalette.on_secondary_container; clicked => { Apps.full-screen = !Apps.full-screen; Apps.moved(); } }
+            Glyph { width: 24px; glyph: root.full ? "\u{f0294}" : "\u{f0293}"; font: "Material Design Icons"; color: MaterialPalette.on_secondary_container; }
+        }
+        Rectangle {
+            x: 0; y: root.full ? 64px : 56px; width: 100%; height: root.height - self.y;
+            border-radius: root.full ? 0px : Theme.corner-tile;
+            clip: true;
+            background: MaterialPalette.surface_container_low;
+            if Apps.current.status == "needs-review": Review { width: 100%; height: 100%; }
+            if Apps.current.status == "crashed" || Apps.current.status == "unsupported" || Apps.current.status == "stopped": VerticalLayout {
+                padding: 32px; alignment: center; spacing: 16px;
+                Label { horizontal-alignment: center; wrap: word-wrap; text: Apps.current.status == "crashed" ? Apps.current.name + " keeps stopping" : Apps.current.status == "stopped" ? Apps.current.name + " is not running" : Apps.current.name + " has no program for this kind of device"; size: 20px; }
+                if Apps.current.status != "unsupported": HorizontalLayout { height: 48px; alignment: center; TonalButton { text: "Start again"; clicked => { Apps.command(Apps.current.id, "start"); } } }
+            }
+            if Apps.current.status == "running": AppViewArea { width: 100%; height: 100%; content: Apps.screen; }
+        }
+    }
+}

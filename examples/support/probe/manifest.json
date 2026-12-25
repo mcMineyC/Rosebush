@@ -1,0 +1,10 @@
+{
+  "id": "probe",
+  "name": "Probe",
+  "version": "0.1",
+  "api": 1,
+  "daemons": [{ "name": "main", "run": { "any": ["python3", "main.py"] } }],
+  "permissions": ["home", "audio", "volume", "notifications"],
+  "widgets": [{ "id": "broken", "size": "large" }],
+  "views": { "broken": { "file": "broken.slint", "component": "Broken" } }
+}

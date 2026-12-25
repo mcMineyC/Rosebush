@@ -1,12 +1,15 @@
 //! Holds the parts together and serves the displays that connect to the socket.
+use crate::apps::{Apps, Message};
 use crate::settings::Settings;
 use crate::sendspin::{Command, Sendspin};
 use crate::upload::Upload;
-use crate::voice::{self, Satellite, Speaker};
+use crate::voice::{self, AppEntity, AppSound, Dictated, Satellite, Speaker};
 use crate::logging;
 use crate::remote::{self, Music, OwnMusic};
-use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoiceState, Volumes, WakeWord, from_line, socket_path, to_line, write_private};
-use std::collections::VecDeque;
+use rosebush_protocol::apps::{AppInfo, DialogRequest, Node};
+use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoicePhase, VoiceState, Volumes, WakeWord, from_line, socket_path, to_line, write_private};
+use serde_json::Value;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, DirBuilder};
 use std::io::{BufRead, BufReader, Error, ErrorKind, Result, Write};
 use std::net::Shutdown;
@@ -14,7 +17,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -32,8 +35,18 @@ struct Displays {
     last_id: usize,
     connected: Vec<(usize, SyncSender<String>)>,
     voice: VoiceState,
+    /// What the screen shows: `app_music` or `sendspin`.
     playback: PlaybackState,
     cover: Vec<u8>,
+    sendspin: PlaybackState,
+    sendspin_cover: Vec<u8>,
+    app_music: Option<(PlaybackState, Vec<u8>)>,
+    apps: Vec<AppInfo>,
+    /// By app and view.
+    views: BTreeMap<(String, String), Node>,
+    /// By app and global.
+    properties: BTreeMap<(String, String), serde_json::Map<String, Value>>,
+    dialogs: Vec<(String, DialogRequest)>,
     log: VecDeque<Event>,
 }
 
@@ -41,6 +54,37 @@ impl Displays {
     fn send(&mut self, event: &Event) {
         let line = to_line(event);
         self.connected.retain(|(_, display)| display.try_send(line.clone()).is_ok());
+    }
+
+    /// An app that plays comes first, and one that is paused gives way to Sendspin.
+    fn shows_app(&self) -> bool {
+        self.app_music.as_ref().is_some_and(|(app, _)| app.playing || !self.sendspin.playing)
+    }
+
+    /// Brings what plays up to date. Returns it if it has changed.
+    fn update_playback(&mut self) -> Option<PlaybackState> {
+        let (state, cover) = match &self.app_music {
+            Some(music) if self.shows_app() => music.clone(),
+            _ => (self.sendspin.clone(), self.sendspin_cover.clone()),
+        };
+        let changed = self.playback != state;
+        if changed {
+            self.playback = state.clone();
+            self.send(&Event::Playback(state.clone()));
+        }
+        if self.cover != cover {
+            self.cover.clone_from(&cover);
+            self.send(&Event::Cover { image: cover });
+        }
+        changed.then_some(state)
+    }
+
+    fn app_events(&self) -> Vec<Event> {
+        let mut events = vec![Event::Apps { apps: self.apps.clone() }];
+        events.extend(self.properties.iter().map(|((app, global), values)| Event::AppProperties { app: app.clone(), global: global.clone(), values: values.clone() }));
+        events.extend(self.views.iter().map(|((app, view), root)| Event::AppView { app: app.clone(), view: view.clone(), root: Some(root.clone()) }));
+        events.extend(self.dialogs.iter().map(|(app, dialog)| Event::AppDialog { app: app.clone(), dialog: dialog.clone() }));
+        events
     }
 }
 
@@ -57,6 +101,7 @@ pub struct Service {
     displays: Mutex<Displays>,
     /// What Home Assistant plays here by its address.
     own_music: Mutex<Option<OwnMusic>>,
+    apps: Apps,
 }
 
 impl Service {
@@ -66,7 +111,8 @@ impl Service {
         let settings = Settings::load(folder).map_err(|error| format!("Could not read the settings: {error}"))?;
         let (lines, log) = mpsc::channel();
         logging::init(&settings.log_level, lines);
-        let service = Arc::new(Self { folder: folder.to_owned(), settings: Mutex::new(settings), satellite: Mutex::default(), sendspin: Mutex::default(), ducked: Arc::default(), chiming: AtomicBool::default(), upload: Mutex::default(), displays: Mutex::default(), own_music: Mutex::default() });
+        let (apps, host) = Apps::new(folder).map_err(|error| format!("Could not open the folder of the apps: {error}"))?;
+        let service = Arc::new(Self { folder: folder.to_owned(), settings: Mutex::new(settings), satellite: Mutex::default(), sendspin: Mutex::default(), ducked: Arc::default(), chiming: AtomicBool::default(), upload: Mutex::default(), displays: Mutex::default(), own_music: Mutex::default(), apps });
 
         let logged = service.clone();
         thread::spawn(move || {
@@ -81,6 +127,7 @@ impl Service {
         });
         service.start_voice(&mut service.satellite.lock().unwrap());
         service.start_sendspin();
+        host.run(service.clone());
         let remote = service.settings.lock().unwrap().remote.clone();
         if remote.enabled && let Err(error) = remote::start(service.clone(), remote) {
             log::error!("{error}");
@@ -119,7 +166,7 @@ impl Service {
         let id = {
             let mut displays = self.displays.lock().unwrap();
             let first = [settings, Event::Voice(displays.voice.clone()), Event::Playback(displays.playback.clone()), Event::Cover { image: displays.cover.clone() }];
-            for event in first.iter().chain(&displays.log) {
+            for event in first.iter().chain(&displays.log).chain(&displays.app_events()) {
                 // The queue is empty and longer than all of this.
                 let _ = sender.try_send(to_line(event));
             }
@@ -180,6 +227,7 @@ impl Service {
                 self.chime();
             }
             Request::Playback { command } => self.control_playback(command),
+            Request::App { app, command } => self.apps.tell(Message::Command(app, command)),
             Request::ListDevices => {
                 // In its own thread, because some sound drivers answer slowly.
                 let service = self.clone();
@@ -189,6 +237,8 @@ impl Service {
                 });
             }
             Request::HomeAssistant { address } => {
+                // The token may be new even if the address is not.
+                self.apps.tell(Message::HomeChanged);
                 if self.settings.lock().unwrap().home_assistant_url != address {
                     self.change_settings(|settings| settings.home_assistant_url.clone_from(&address));
                     if let Some(satellite) = &*self.satellite.lock().unwrap() {
@@ -218,6 +268,12 @@ impl Service {
         }
         let shown = self.shown_settings();
         self.displays.lock().unwrap().send(&shown);
+        self.apps.tell(Message::Volumes(self.volumes()));
+    }
+
+    pub(crate) fn volumes(&self) -> Volumes {
+        let settings = self.settings.lock().unwrap();
+        Volumes { media: percent(settings.voice.media_volume), assistant: percent(settings.voice.volume), notification: percent(settings.notification_volume) }
     }
 
     fn shown_settings(&self) -> Event {
@@ -248,6 +304,7 @@ impl Service {
         }
         match Satellite::start(self.clone(), settings, home_assistant, self.folder.clone()) {
             Ok(started) => {
+                started.show_entities(self.apps.entities());
                 started.show_playback(self.displays.lock().unwrap().playback.clone());
                 *satellite = Some(started);
             }
@@ -269,7 +326,7 @@ impl Service {
         self.tell_player(Command::Volume(percent(volume)));
     }
 
-    fn choose_volumes(self: &Arc<Self>, volumes: Volumes) {
+    pub(crate) fn choose_volumes(self: &Arc<Self>, volumes: Volumes) {
         let old = {
             let settings = self.settings.lock().unwrap();
             (percent(settings.voice.media_volume), percent(settings.notification_volume))
@@ -408,7 +465,11 @@ impl Service {
     }
 
     pub(crate) fn control_playback(&self, command: PlaybackCommand) {
-        self.tell_player(Command::Playback(command));
+        if self.displays.lock().unwrap().shows_app() {
+            self.apps.tell(Message::Playback(command));
+        } else {
+            self.tell_player(Command::Playback(command));
+        }
     }
 
     /// Skips a track of the player on the screen, which only the display knows. Returns false without a display.
@@ -453,24 +514,164 @@ impl Service {
         self.ducked.store(ducked, Ordering::Relaxed);
     }
 
+    /// From Sendspin.
     pub(crate) fn show_playback(&self, state: PlaybackState) {
-        {
+        let (changed, outplayed) = {
             let mut displays = self.displays.lock().unwrap();
-            if displays.playback == state {
-                return;
-            }
-            displays.playback = state.clone();
-            displays.send(&Event::Playback(state.clone()));
+            let outplayed = state.playing && !displays.sendspin.playing && displays.app_music.is_some();
+            displays.sendspin = state;
+            (displays.update_playback(), outplayed)
+        };
+        if outplayed {
+            // The newest music wins.
+            self.apps.tell(Message::Outplayed);
         }
-        self.tell_satellite(|satellite| satellite.show_playback(state));
+        if let Some(state) = changed {
+            self.tell_satellite(|satellite| satellite.show_playback(state));
+        }
     }
 
+    /// From Sendspin.
     pub(crate) fn show_cover(&self, image: &[u8]) {
         let mut displays = self.displays.lock().unwrap();
-        if displays.cover != image {
-            displays.cover = image.to_vec();
-            displays.send(&Event::Cover { image: image.to_vec() });
+        if displays.sendspin_cover != image {
+            displays.sendspin_cover = image.to_vec();
+            displays.update_playback();
         }
+    }
+
+    // Apps
+
+    pub(crate) fn show_apps(&self, apps: Vec<AppInfo>) {
+        let mut displays = self.displays.lock().unwrap();
+        displays.apps.clone_from(&apps);
+        displays.properties.retain(|(app, _), _| apps.iter().any(|known| known.id == *app));
+        displays.send(&Event::Apps { apps });
+    }
+
+    pub(crate) fn show_app_view(&self, app: String, view: String, root: Option<Node>) {
+        let mut displays = self.displays.lock().unwrap();
+        let place = (app.clone(), view.clone());
+        match &root {
+            Some(root) => drop(displays.views.insert(place, root.clone())),
+            None => drop(displays.views.remove(&place)),
+        }
+        displays.send(&Event::AppView { app, view, root });
+    }
+
+    pub(crate) fn show_app_properties(&self, app: String, global: String, values: serde_json::Map<String, Value>) {
+        let mut displays = self.displays.lock().unwrap();
+        displays.properties.entry((app.clone(), global.clone())).or_default().extend(values.clone());
+        displays.send(&Event::AppProperties { app, global, values });
+    }
+
+    pub(crate) fn show_dialog(&self, app: String, dialog: DialogRequest) {
+        let mut displays = self.displays.lock().unwrap();
+        displays.dialogs.push((app.clone(), dialog.clone()));
+        displays.send(&Event::AppDialog { app, dialog });
+    }
+
+    pub(crate) fn close_dialog(&self, app: String, dialog: u64) {
+        let mut displays = self.displays.lock().unwrap();
+        displays.dialogs.retain(|(_, open)| open.id != dialog);
+        displays.send(&Event::AppDialogClosed { app, dialog });
+    }
+
+    pub(crate) fn app_notification(&self, title: String, message: String, tag: String) {
+        self.displays.lock().unwrap().send(&Event::AppNotification { title, message, tag });
+    }
+
+    /// What an app plays, with its cover.
+    pub(crate) fn show_app_music(&self, music: Option<(PlaybackState, Vec<u8>)>) {
+        let changed = {
+            let mut displays = self.displays.lock().unwrap();
+            displays.app_music = music;
+            displays.update_playback()
+        };
+        if let Some(state) = changed {
+            self.tell_satellite(|satellite| satellite.show_playback(state));
+        }
+    }
+
+    pub(crate) fn pause_sendspin(&self) {
+        if self.displays.lock().unwrap().sendspin.playing {
+            self.tell_player(Command::Playback(PlaybackCommand::Pause));
+        }
+    }
+
+    /// Returns false without a satellite, which would play it.
+    pub(crate) fn play_app_sound(&self, sound: AppSound) -> bool {
+        let satellite = self.satellite.lock().unwrap();
+        if let Some(satellite) = &*satellite {
+            satellite.play_app_sound(sound);
+        }
+        satellite.is_some()
+    }
+
+    pub(crate) fn stop_app_sound(&self, number: u64) {
+        self.tell_satellite(|satellite| satellite.stop_app_sound(number));
+    }
+
+    pub(crate) fn control_speaker(&self, command: PlaybackCommand) {
+        self.tell_satellite(|satellite| satellite.control_music(command));
+    }
+
+    /// From the speaker, about the sound of an app.
+    pub(crate) fn follow_app_sound(&self, number: u64, sounding: Option<crate::apps::Sounding>) {
+        self.apps.tell(Message::Sound(number, sounding));
+    }
+
+    pub(crate) fn show_entities(&self, entities: Vec<AppEntity>) {
+        self.tell_satellite(|satellite| satellite.show_entities(entities));
+    }
+
+    pub(crate) fn show_entity_state(&self, key: u32, state: Value) {
+        self.tell_satellite(|satellite| satellite.show_entity_state(key, state));
+    }
+
+    /// Home Assistant wants to change an app's entity.
+    pub(crate) fn command_entity(&self, key: u32, value: Value) {
+        self.apps.tell(Message::Entity(key, value));
+    }
+
+    /// Whether an app may use the voice now. It never interrupts a conversation.
+    pub(crate) fn can_talk(&self) -> std::result::Result<(), String> {
+        if self.satellite.lock().unwrap().is_none() {
+            return Err("Turn on the voice satellite in Settings, Voice. It owns the speaker and the microphone".into());
+        }
+        if self.displays.lock().unwrap().voice.phase != VoicePhase::Idle {
+            return Err("Someone talks with the assistant".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn can_listen(&self) -> std::result::Result<(), String> {
+        self.can_talk()?;
+        if self.settings.lock().unwrap().voice.microphone_muted { Err("The microphone is muted".into()) } else { Ok(()) }
+    }
+
+    pub(crate) fn say(&self, address: String, text: String) -> std::result::Result<(), String> {
+        self.can_talk()?;
+        self.tell_satellite(|satellite| satellite.say(address, text));
+        Ok(())
+    }
+
+    /// Opens the microphone for one sentence. Dropping the result closes it.
+    pub(crate) fn dictate(&self) -> std::result::Result<Receiver<Dictated>, String> {
+        self.can_listen()?;
+        let (sender, receiver) = mpsc::channel();
+        self.tell_satellite(|satellite| satellite.dictate(sender));
+        Ok(receiver)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn app_entities(&self) -> Vec<AppEntity> {
+        self.apps.entities()
+    }
+
+    /// Ends the programs of all apps.
+    pub fn stop_apps(&self) {
+        self.apps.stop();
     }
 
     /// The Sendspin server changed the volume or the delay, or something here did.
