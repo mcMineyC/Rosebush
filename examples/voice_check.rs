@@ -177,6 +177,22 @@ fn main() {
         phase("speaking"),
         expect("the reply ends", json!({"event": "finished", "success": true})),
         idle(),
+        // Skipping goes to the player in Home Assistant when nothing plays here.
+        talk(),
+        expect("tap", json!({"event": "start", "phrase": null})),
+        phase("listening"),
+        {
+            let home = home.clone();
+            act(move |_| drop(home.take_calls()))
+        },
+        send("hear Next song."),
+        expect("the request is cancelled", json!({"event": "stop", "aborted": true})),
+        {
+            let home = home.clone();
+            until("the next track in Home Assistant", move |_| home.take_calls().contains(&("media_player.media_next_track".into(), json!({"entity_id": ["media_player.den"]}))))
+        },
+        idle(),
+        send("end"),
         // Nothing understood.
         talk(),
         expect("tap", json!({"event": "start"})),

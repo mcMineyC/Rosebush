@@ -7,7 +7,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Goes up when old and new programs no longer understand each other.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// From the display to the service.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -42,6 +42,8 @@ pub enum Event {
     Settings(ServiceSettings),
     Voice(VoiceState),
     Playback(PlaybackState),
+    /// Someone asked by voice for the next track, or the previous one, of the player on the screen.
+    Skip { forward: bool },
     /// The cover of what plays through Sendspin, as a JPEG or PNG file. Empty for none.
     Cover {
         #[serde(with = "base64_text")]

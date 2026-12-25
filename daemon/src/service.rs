@@ -410,6 +410,13 @@ impl Service {
         self.tell_player(Command::Playback(command));
     }
 
+    /// Skips a track of the player on the screen, which only the display knows. Returns false without a display.
+    pub(crate) fn skip_on_display(&self, forward: bool) -> bool {
+        let mut displays = self.displays.lock().unwrap();
+        displays.send(&Event::Skip { forward });
+        !displays.connected.is_empty()
+    }
+
     /// For whatever plays here: a sound from Home Assistant first, then Sendspin.
     pub(crate) fn control_music(&self, command: PlaybackCommand) {
         match &*self.satellite.lock().unwrap() {

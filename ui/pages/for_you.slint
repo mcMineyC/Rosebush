@@ -1,5 +1,6 @@
 import { MaterialPalette, Icon, FilledIconButton } from "@material";
 import { SliderTile, ClimateTile, Tile, Card, Label } from "../tiles.slint";
+import { DashboardTile } from "../dashboard_tile.slint";
 import { Home, Clock, Player, Agenda, Planner } from "../state.slint";
 import { AppIcons } from "../icons.slint";
 import { Theme } from "../theme.slint";
@@ -58,15 +59,20 @@ export component ForYouPage {
         if Agenda.alarm != "": Icon { x: 196px; y: 190px; width: 24px; source: AppIcons.alarm; colorize: MaterialPalette.on_primary_container; }
         Label { x: 228px; y: 191px; text: Agenda.alarm; size: 18px; color: MaterialPalette.on_primary_container; }
     }
-    SliderTile {
+    if Home.favourites.length == 0: SliderTile {
         x: 408px; y: 0; width: 224px; height: 232px;
         icon: AppIcons.lightbulb; title: Home.light-name; value: Home.lights-level; on: Home.lights-on; available: Home.light-available;
         switched(on) => { Home.switch-light(Home.light-entity, on); }
         level-set(level) => { Home.set-level(Home.light-entity, level); }
         held => { Home.open-light(Home.light-entity, Home.light-name, Home.lights-on, Home.lights-level); }
     }
-    ClimateTile { x: 648px; y: 0; width: 224px; height: 232px; target: Home.target-temperature; minimum: Home.target-minimum; maximum: Home.target-maximum; available: Home.climate-available; status: Home.climate-status;
+    if Home.favourites.length == 0: ClimateTile { x: 648px; y: 0; width: 224px; height: 232px; target: Home.target-temperature; minimum: Home.target-minimum; maximum: Home.target-maximum; available: Home.climate-available; status: Home.climate-status;
         target-set(target) => { Home.set-temperature(target); }
+    }
+    // One alone takes the place of both.
+    for tile[i] in Home.favourites: DashboardTile {
+        x: 408px + i * 240px; y: 0; width: Home.favourites.length > 1 ? 224px : 464px; height: 232px;
+        tile: tile;
     }
 
     Card {

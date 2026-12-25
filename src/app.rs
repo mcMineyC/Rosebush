@@ -23,6 +23,7 @@ use std::thread;
 use std::time::Duration;
 
 const BANNER_TIME: Duration = Duration::from_secs(6);
+const MISMATCH: &str = "Rosebush does not match this display";
 /// Wait for more taps before sending a new temperature.
 const TEMPERATURE_DELAY: Duration = Duration::from_millis(600);
 const SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -43,6 +44,7 @@ pub struct App {
     shared: Arc<Shared>,
     view: RefCell<View>,
     tiles: Rc<VecModel<DashTile>>,
+    favourites: Rc<VecModel<DashTile>>,
     actions: mpsc::Sender<Action>,
     built_in_schemes: MaterialSchemes,
     shown_minute: RefCell<String>,
@@ -85,6 +87,7 @@ impl App {
             shared,
             view: RefCell::default(),
             tiles: Rc::default(),
+            favourites: Rc::default(),
             built_in_schemes: ui.global::<crate::Theme>().get_schemes(),
             shown_minute: RefCell::default(),
             art: Arc::default(),
@@ -105,6 +108,7 @@ impl App {
         app.show_settings(ui);
         app.connect_callbacks(ui);
         ui.global::<Home>().set_tiles(ModelRc::from(app.tiles.clone()));
+        ui.global::<Home>().set_favourites(ModelRc::from(app.favourites.clone()));
         ui.global::<Home>().set_dim_screen(true);
         app.show(ui, &View::default());
         app.refresh();
@@ -384,11 +388,26 @@ impl App {
                 Message::Event(Event::Settings(service)) => {
                     if service.version != VERSION {
                         log::error!("rosebud and rosebush come from different versions. Install both again.");
+                        self.banner(MISMATCH, "rosebud and rosebush are different versions. Install both again.");
+                        // It stays until someone swipes it away or the versions match.
+                        self.banner_timer.stop();
+                    } else if ui.global::<Alerts>().get_banner_title() == MISMATCH {
+                        ui.global::<Alerts>().set_banner_title("".into());
                     }
                     *self.service.borrow_mut() = service;
                     self.show_service(ui);
                 }
                 Message::Event(Event::Playback(state)) => self.show_playback(ui, state),
+                Message::Event(Event::Skip { forward }) => {
+                    let player = ui.global::<Player>();
+                    if !player.get_available() {
+                        self.banner("Nothing is playing", "There is no track to skip.");
+                    } else if forward {
+                        player.invoke_request_next();
+                    } else {
+                        player.invoke_request_previous();
+                    }
+                }
                 Message::Event(Event::Cover { image }) => self.show_cover(ui, image),
                 Message::Event(Event::Voice(state)) => Self::show_conversation(ui, &state),
                 Message::Event(Event::Devices { microphones, speakers }) => {
@@ -860,7 +879,11 @@ impl App {
             let (glyph, glyph_font) = glyph(badge.icon);
             DashBadge { glyph, glyph_font, text: badge.text.as_str().into(), on: badge.on }
         }));
-        self.show_tiles(view);
+        {
+            let old = self.view.borrow();
+            self.show_tiles(&self.tiles, &old.layout.tiles, &layout.tiles);
+            self.show_tiles(&self.favourites, &old.favourites, &view.favourites);
+        }
         if self.view.borrow().page != view.page {
             Self::show_calendar(ui, &view.page);
         }
@@ -933,12 +956,15 @@ impl App {
     }
 
     /// Updates tiles in place. Replacing the whole list would interrupt a drag on one of them.
-    fn show_tiles(&self, view: &View) {
-        let shown = self.view.borrow();
-        for (index, tile) in view.layout.tiles.iter().enumerate() {
+    fn show_tiles(&self, rows_shown: &VecModel<DashTile>, old: &[model::Tile], new: &[model::Tile]) {
+        // Other cards must not take over a drag that began on the old ones.
+        if !old.iter().map(|tile| &tile.entity).eq(new.iter().map(|tile| &tile.entity)) {
+            rows_shown.clear();
+        }
+        for (index, tile) in new.iter().enumerate() {
             // Keep the days that are there already, so a finger on one of them stays valid.
-            let same = shown.layout.tiles.get(index).is_some_and(|old| old.days == tile.days);
-            let days = self.tiles.row_data(index).filter(|_| same).map(|row| row.days).unwrap_or_else(|| {
+            let same = old.get(index).is_some_and(|old| old.days == tile.days);
+            let days = rows_shown.row_data(index).filter(|_| same).map(|row| row.days).unwrap_or_else(|| {
                 rows(&tile.days, |day| CalendarDay {
                     title: day.title.as_str().into(),
                     weekday: day.weekday.as_str().into(),
@@ -967,14 +993,14 @@ impl App {
                 maximum: tile.maximum,
                 days,
             };
-            if index < self.tiles.row_count() {
-                self.tiles.set_row_data(index, row);
+            if index < rows_shown.row_count() {
+                rows_shown.set_row_data(index, row);
             } else {
-                self.tiles.push(row);
+                rows_shown.push(row);
             }
         }
-        while self.tiles.row_count() > view.layout.tiles.len() {
-            self.tiles.remove(self.tiles.row_count() - 1);
+        while rows_shown.row_count() > new.len() {
+            rows_shown.remove(rows_shown.row_count() - 1);
         }
     }
 

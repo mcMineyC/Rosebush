@@ -12,8 +12,10 @@ use rosebud::{Agenda, Alerts, Clock, Home, Planner, Player, Setup, Voice, settin
 use serde_json::json;
 use slint::{ComponentHandle, Model};
 use std::cell::RefCell;
+use std::io::Write;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 /// Whether the full-screen calendar shows this event.
 fn planned(ui: &rosebud::MainWindow, title: &str) -> bool {
@@ -48,6 +50,7 @@ fn main() {
     // Its sound would play in the room.
     settings.notification_volume = 0.;
     settings.save(&data.join("rosebush")).unwrap();
+    let outdated: Arc<Mutex<Option<std::os::unix::net::UnixStream>>> = Arc::default();
     Settings { browser_mod_enabled: true, ..Default::default() }.save().unwrap();
     let service = Rc::new(RefCell::new(Some(service::Service::start())));
 
@@ -74,6 +77,7 @@ fn main() {
         ]
     };
 
+    let favourites = |ui: &rosebud::MainWindow| ui.global::<Home>().get_favourites().iter().map(|tile| tile.title.to_string()).collect::<Vec<_>>();
     let first_registration = Rc::new(RefCell::new(serde_json::Value::Null));
     let registered_first = first_registration.clone();
     let mut steps = vec![
@@ -131,8 +135,31 @@ fn main() {
         }),
         until("album art", |ui| ui.global::<Player>().get_has_art()),
         shot("04-for-you"),
-        act(|ui| tap(ui, 836., 430.)),
+        // The "For you" section replaces the light and the thermostat while it is visible.
+        act(|ui| assert_eq!(ui.global::<Home>().get_favourites().row_count(), 0)),
+        with!(mock, act(move |_| mock.change("input_boolean.favourites", |state| state["state"] = "on".into()))),
+        until("the first two visible cards", move |ui| favourites(ui) == ["Strip", "Desk chargers"]),
+        shot("04a-favourites"),
+        act(|ui| tap(ui, 836., 200.)),
     ];
+    steps.extend(calls(vec![("switch.toggle", json!({"entity_id": ["switch.chargers"]}))]));
+    steps.push(act(|ui| tap(ui, 600., 200.)));
+    steps.extend(calls(vec![("light.turn_off", json!({"entity_id": ["light.strip"]}))]));
+    steps.extend([
+        act(|ui| tap(ui, 600., 200.)),
+        act(|ui| tap(ui, 836., 200.)),
+    ]);
+    steps.extend(calls(vec![("light.turn_on", json!({"entity_id": ["light.strip"]})), ("switch.toggle", json!({"entity_id": ["switch.chargers"]}))]));
+    steps.extend([
+        with!(mock, act(move |_| mock.change("input_boolean.away", |state| state["state"] = "off".into()))),
+        until("other cards", move |ui| favourites(ui) == ["Grill light", "Strip"]),
+        with!(mock, act(move |_| {
+            mock.change("input_boolean.away", |state| state["state"] = "on".into());
+            mock.change("input_boolean.favourites", |state| state["state"] = "off".into());
+        })),
+        until("the light and the thermostat again", move |ui| favourites(ui).is_empty()),
+        act(|ui| tap(ui, 836., 430.)),
+    ]);
     steps.extend(calls(vec![("script.turn_on", json!({"entity_id": ["script.good_morning"]}))]));
     let routines = |ui: &rosebud::MainWindow| ui.global::<Home>().get_routines().iter().map(|routine| routine.title.to_string()).collect::<Vec<_>>();
     steps.extend([
@@ -473,7 +500,33 @@ fn main() {
         until("no service", |ui| ui.global::<Alerts>().get_banner_title() == "Sound and voice are not running"),
         act(|ui| ui.set_page(3)),
         shot("13b-no-service"),
-        act(move |_| *service.borrow_mut() = Some(service::Service::start())),
+        // A service of another version answers. The display says so until the right one is back.
+        {
+            let outdated = outdated.clone();
+            act(move |ui| {
+                ui.global::<Alerts>().set_banner_title("".into());
+                let socket = rosebush_protocol::socket_path(&rosebush_protocol::data_directory());
+                let _ = std::fs::remove_file(&socket);
+                let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
+                let outdated = outdated.clone();
+                std::thread::spawn(move || {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let choices = rosebush_protocol::VoiceChoices { enabled: true, ..Default::default() };
+                    let settings = rosebush_protocol::ServiceSettings { version: rosebush_protocol::VERSION - 1, choices, ..Default::default() };
+                    stream.write_all(rosebush_protocol::to_line(&rosebush_protocol::Event::Settings(settings)).as_bytes()).unwrap();
+                    *outdated.lock().unwrap() = Some(stream);
+                });
+            })
+        },
+        until("another version", |ui| ui.global::<Alerts>().get_banner_title() == "Rosebush does not match this display"),
+        shot("13c-another-version"),
+        after(7000, |ui| assert_ne!(ui.global::<Alerts>().get_banner_title(), "", "it stays")),
+        act(move |_| {
+            // Both ends have to close, or the new service thinks that another one runs.
+            drop(outdated.lock().unwrap().take());
+            *service.borrow_mut() = Some(service::Service::start());
+        }),
+        until("the right version", |ui| ui.global::<Alerts>().get_banner_title() == ""),
         until("connected again", |ui| !ui.global::<Voice>().get_enabled()),
         // It was forgotten meanwhile, so it registered again as the same device.
         with!(mock, act(move |_| {

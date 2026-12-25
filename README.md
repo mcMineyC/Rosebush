@@ -38,6 +38,15 @@ Home control shows the dashboard chosen in Settings, Network, and nothing else. 
 Two `custom:material-slider-card` in a section share one place. Icons come from the card, then the entity,
 then Home Assistant's own rules; `mdi:` and Material Symbols (`m3of:` and the like) are built in.
 
+### Cards on the For you page
+
+Give one section of that dashboard the heading "For you". It does not appear on Home control; its first two
+visible cards show at the top right of the For you page, in the order of the dashboard. As conditions change, so do the cards.
+
+- One visible card takes the place of both. If none is visible, or there is no such section, a light and the thermostat show.
+- Cards without an entity and calendars are skipped. A card with several entities shows the first one.
+- Conditions work as for routines, below.
+
 ### Routines
 
 Give one section of that dashboard the heading "Routines". It does not appear on Home control; its cards
@@ -63,6 +72,9 @@ working Assist pipeline with speech-to-text and text-to-speech.
 3. Say the wake word and go straight on with your request; no sound plays in between. Or tap the talk
    button on the For you page and speak after the sound. When you have finished, tap the screen to get the
    answer without waiting for the silence to be noticed, or the cross to cancel.
+
+Say only "next" or "previous", with or without "song" or "track", to skip a track of the player shown on the Media page.
+Rosebush does this itself once Home Assistant has recognized the words, so do not expose this display's media players to Assist for it.
 
 Wake words are detected on the device; sound goes to Home Assistant only after one, or after a tap.
 Replies, announcements, timers, follow-up questions and a media player work too. There is no echo
@@ -119,7 +131,7 @@ For next, previous, position, shuffle, repeat, the track and its cover, add the 
 "Music Player Daemon (MPD)" as well: this device's address, port 6600, and the password under `remote` in
 `~/.local/share/rosebush/daemon.json`. Give this device a fixed address, because this integration does not find it again by itself.
 
-To say "pause" or "next song", expose these media players to Assist (Settings, Voice assistants, Expose) and
+To say "pause" and other requests beyond "next" and "previous", expose these media players to Assist (Settings, Voice assistants, Expose) and
 put them in the same area as the voice satellite. Whether skipping, shuffle and repeat work depends on what plays the music.
 
 The password goes over the network unencrypted. It allows controlling the music and nothing else. To turn

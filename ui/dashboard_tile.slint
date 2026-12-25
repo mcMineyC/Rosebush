@@ -1,0 +1,29 @@
+import { MaterialPalette } from "@material";
+import { SliderTile, ClimateTile, Tile } from "tiles.slint";
+import { Home, DashTile } from "state.slint";
+
+// A card from the Home Assistant dashboard, of any kind but "calendar". Its owner decides where it goes.
+export component DashboardTile inherits Rectangle {
+    in property <DashTile> tile;
+    if root.tile.kind == "slider": SliderTile {
+        width: 100%; height: 100%;
+        glyph: root.tile.glyph; glyph-font: root.tile.glyph-font; title: root.tile.title; value: root.tile.level; on: root.tile.on; available: root.tile.clickable;
+        switched(on) => { Home.switch-light(root.tile.entity, on); }
+        level-set(level) => { Home.set-level(root.tile.entity, level); }
+        held => { Home.open-light(root.tile.entity, root.tile.title, root.tile.on, root.tile.level); }
+    }
+    if root.tile.kind == "climate": ClimateTile {
+        width: 100%; height: 100%;
+        title: root.tile.title; glyph: root.tile.glyph; glyph-font: root.tile.glyph-font; status: root.tile.status;
+        target: root.tile.target; minimum: root.tile.minimum; maximum: root.tile.maximum; available: root.tile.clickable;
+        target-set(target) => { Home.request-temperature(root.tile.entity, target); }
+    }
+    if root.tile.kind == "tile": Tile {
+        width: 100%; height: 100%;
+        clickable: root.tile.clickable;
+        glyph: root.tile.glyph; glyph-font: root.tile.glyph-font; title: root.tile.title; status: root.tile.status;
+        background: root.tile.on ? MaterialPalette.tertiary_container : MaterialPalette.surface_container_high;
+        foreground: root.tile.on ? MaterialPalette.on_tertiary_container : MaterialPalette.on_surface;
+        clicked => { Home.request-tile(root.tile.entity); }
+    }
+}

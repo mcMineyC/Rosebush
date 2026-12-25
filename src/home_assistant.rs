@@ -15,6 +15,17 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 /// How long `Session::next_event` waits before it reports that nothing happened.
 const POLL: Duration = Duration::from_millis(500);
 
+/// Where a card shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Place {
+    #[default]
+    HomeControl,
+    /// The routines of the For you page.
+    Routines,
+    /// The top right of the For you page.
+    ForYou,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub card_type: String,
@@ -24,8 +35,8 @@ pub struct Card {
     pub section_title: Option<String>,
     pub entities: Vec<String>,
     pub config: Value,
-    /// From the section labelled "Routines", which shows on the For you page instead of Home control.
-    pub routine: bool,
+    /// Decided by the label of its section, see `PLACES`.
+    pub place: Place,
     /// Its own conditions and those of everything around it. All must hold.
     pub visibility: Vec<Value>,
 }
@@ -382,8 +393,8 @@ pub fn parse_badges(config: &Value) -> Vec<Value> {
     badges.map(|badge| if badge.is_string() { json!({"entity": badge, "show_name": true}) } else { badge.clone() }).filter(|badge| badge["entity"].is_string()).collect()
 }
 
-/// The title or heading that marks the section with the routines.
-const ROUTINES: &str = "Routines";
+/// The titles or headings of sections that show on the For you page instead of Home control.
+const PLACES: [(&str, Place); 2] = [("Routines", Place::Routines), ("For you", Place::ForYou)];
 
 pub fn parse_dashboard(config: &Value) -> Vec<Card> {
     let mut cards = Vec::new();
@@ -395,9 +406,10 @@ pub fn parse_dashboard(config: &Value) -> Vec<Card> {
                 let title = config["title"].as_str().or(if index == 0 { view_title } else { None });
                 let first = cards.len();
                 collect_cards(config, section, title, &[], &mut cards);
-                let label = |text: &Value| text.as_str().is_some_and(|text| text.trim().eq_ignore_ascii_case(ROUTINES));
-                if label(&config["title"]) || cards[first..].iter().any(|card| card.card_type == "heading" && label(&card.config["heading"])) {
-                    cards[first..].iter_mut().for_each(|card| card.routine = true);
+                let place = |text: &Value| PLACES.iter().find(|(label, _)| text.as_str().is_some_and(|text| text.trim().eq_ignore_ascii_case(label))).map(|(_, place)| *place);
+                let heading = |card: &Card| if card.card_type == "heading" { place(&card.config["heading"]) } else { None };
+                if let Some(place) = place(&config["title"]).or_else(|| cards[first..].iter().find_map(heading)) {
+                    cards[first..].iter_mut().for_each(|card| card.place = place);
                 }
                 section += 1;
             }
@@ -446,7 +458,7 @@ fn card_from_config(config: &Value, section: usize, section_title: Option<&str>)
         section_title: section_title.map(str::to_owned),
         entities,
         config: config.clone(),
-        routine: false,
+        place: Place::default(),
         visibility: Vec::new(),
     }
 }
@@ -481,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn the_routines_section_is_marked_and_conditions_add_up() {
+    fn labelled_sections_are_marked_and_conditions_add_up() {
         let state = |entity: &str| json!({"condition": "state", "entity": entity, "state": "on"});
         let script = |name: &str| json!({"type": "tile", "entity": format!("script.{name}"), "visibility": [state(name)]});
         let cards = parse_dashboard(&json!({"views": [{"sections": [
@@ -492,13 +504,15 @@ mod tests {
                 {"type": "conditional", "conditions": [{"entity": "old", "state": "on"}], "card": script("night")},
             ]},
             {"title": "Routines", "cards": [script("titled")]},
+            {"cards": [{"type": "heading", "heading": "For You"}, {"type": "tile", "entity": "light.b"}]},
         ]}]}));
-        let routines: Vec<_> = cards.iter().filter(|card| card.routine && card.card_type != "heading").map(|card| {
+        let routines: Vec<_> = cards.iter().filter(|card| card.place == Place::Routines && card.card_type != "heading").map(|card| {
             let conditions: Vec<_> = card.visibility.iter().map(|condition| condition["entity"].as_str().unwrap()).collect();
             (card.entities[0].as_str(), conditions)
         }).collect();
         assert_eq!(routines, [("script.morning", vec!["section", "morning"]), ("script.night", vec!["section", "old", "night"]), ("script.titled", vec!["titled"])]);
-        assert!(cards.iter().take(2).all(|card| !card.routine));
+        assert!(cards.iter().take(2).all(|card| card.place == Place::HomeControl));
+        assert_eq!(cards.last().map(|card| (card.entities[0].as_str(), card.place)), Some(("light.b", Place::ForYou)));
     }
 
     #[test]
