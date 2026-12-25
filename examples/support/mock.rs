@@ -167,6 +167,12 @@ impl Mock {
                 "config/entity_registry/get_entries" => {
                     let home = self.home.lock().unwrap();
                     let entry = |entity: &str| home.light_options.get(entity).map(|options| json!({"entity_id": entity, "options": {"light": options}, "platform": "mock"}));
+                    let entry = |entity: &str| match entity {
+                        "select.wall_assistant" => Some(json!({"entity_id": entity, "platform": "esphome", "unique_id": "02:00:00:00:00:0A-pipeline"})),
+                        "select.wall_assistant_2" => Some(json!({"entity_id": entity, "platform": "esphome", "unique_id": "02:00:00:00:00:0A-pipeline_2"})),
+                        "select.other_assistant" => Some(json!({"entity_id": entity, "platform": "esphome", "unique_id": "02:00:00:00:00:0B-pipeline"})),
+                        _ => entry(entity),
+                    };
                     Ok(message["entity_ids"].as_array().unwrap().iter().filter_map(Value::as_str).map(|entity| (entity.to_owned(), json!(entry(entity)))).collect())
                 }
                 "config/entity_registry/update" => {
@@ -356,6 +362,10 @@ impl Home {
                     state["state"] = "off".into();
                     return;
                 }
+                if service == "select.select_option" {
+                    state["state"] = data["option"].clone();
+                    return;
+                }
                 let next = match service.split_once('.').unwrap().1 {
                     "toggle" => if on { "off" } else { "on" },
                     "turn_on" if !service.starts_with("scene") && !service.starts_with("script") => "on",
@@ -398,6 +408,9 @@ fn states() -> BTreeMap<String, Value> {
         ("input_boolean.away", "on", json!({"friendly_name": "Away"})),
         ("input_boolean.routines", "on", json!({"friendly_name": "Routines"})),
         ("calendar.family", "off", json!({"friendly_name": "Family"})),
+        ("select.wall_assistant", "preferred", json!({"friendly_name": "Wall Assistant", "options": ["preferred", "Local", "Cloud with a rather long name (slow)"]})),
+        ("select.wall_assistant_2", "preferred", json!({"friendly_name": "Wall Assistant 2", "options": ["preferred", "Local"]})),
+        ("select.other_assistant", "Local", json!({"friendly_name": "Other Assistant", "options": ["preferred", "Local"]})),
     ]
     .into_iter()
     .map(|(entity, state, attributes)| (entity.to_owned(), json!({"entity_id": entity, "state": state, "attributes": attributes})))

@@ -121,6 +121,8 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
     let icons = fetch_icons(&mut session)?;
     let lights: Vec<_> = states.as_array().into_iter().flatten().filter_map(|state| state["entity_id"].as_str()).filter(|entity| entity.starts_with("light.")).collect();
     let light_options = fetch_light_options(&mut session, &lights)?;
+    let choices: Vec<_> = states.as_array().into_iter().flatten().filter_map(|state| state["entity_id"].as_str()).filter(|entity| entity.starts_with("select.")).collect();
+    let assistants = fetch_assistants(&mut session, &choices)?;
     let mut dashboards = vec![("Overview".to_owned(), "lovelace".to_owned())];
     match session.call(json!({"type": "lovelace/dashboards/list"}))? {
         Ok(list) => dashboards.extend(list.as_array().into_iter().flatten().filter_map(|dashboard| {
@@ -141,6 +143,7 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
         model.states = states.as_array().into_iter().flatten().filter_map(|state| Some((state["entity_id"].as_str()?.to_owned(), state.clone()))).collect();
         (model.cards, model.badges, model.icons) = (cards, badges, icons);
         model.light_options = light_options;
+        model.assistants = assistants;
         model.dashboards = dashboards;
         model.user = user["id"].as_str().unwrap_or_default().to_owned();
         model.connection = Connection::Connected;
@@ -182,6 +185,13 @@ fn run(shared: &Arc<Shared>, generation: u64, settings: &Settings) -> Result<(),
                         model.light_options.remove(light);
                         model.light_options.extend(options);
                     }
+                    shared.refresh();
+                } else if let Some(choice) = event["data"]["entity_id"].as_str().filter(|entity| entity.starts_with("select.")) {
+                    // Perhaps this display was just added, or its entity got another name.
+                    session.poll_quickly(false)?;
+                    let found = fetch_assistants(&mut session, &[choice])?;
+                    session.poll_quickly(true)?;
+                    shared.model().assistants.extend(found);
                     shared.refresh();
                 }
             } else if event["event_type"] == "lovelace_updated" {
@@ -268,6 +278,24 @@ fn fetch_light_options(session: &mut Session, lights: &[&str]) -> Result<HashMap
         }
         Err(error) => {
             log::warn!("Could not fetch the light presets: {error}");
+            HashMap::new()
+        }
+    })
+}
+
+/// Those of these `select` entities that choose the assistant of a voice satellite, by the hardware address of its device.
+fn fetch_assistants(session: &mut Session, choices: &[&str]) -> Result<HashMap<String, String>, String> {
+    if choices.is_empty() {
+        return Ok(HashMap::new());
+    }
+    Ok(match session.call(json!({"type": "config/entity_registry/get_entries", "entity_ids": choices}))? {
+        Ok(entries) => {
+            let satellites = entries.as_object().into_iter().flatten().filter(|(_, entry)| entry["platform"] == "esphome");
+            // A second one, for a second wake word, ends in "-pipeline_2".
+            satellites.filter_map(|(entity, entry)| Some((entry["unique_id"].as_str()?.strip_suffix("-pipeline")?.to_lowercase(), entity.clone()))).collect()
+        }
+        Err(error) => {
+            log::warn!("Could not look up this display's assistant: {error}");
             HashMap::new()
         }
     })

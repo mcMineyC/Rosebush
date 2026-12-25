@@ -19,32 +19,62 @@ component Swatch inherits Rectangle {
     if root.selected: Icon { width: 28px; source: AppIcons.check; colorize: #1d1b20; }
 }
 
-// An area of colours to touch or drag over. Reports only where the finger leaves it.
-component Field inherits Rectangle {
-    // Whether it fades to white at the bottom.
-    in property <bool> fade;
-    property <float> at-x: -1;
-    property <float> at-y;
-    // From 0 to 1 each.
-    callback picked(x: float, y: float);
-    border-radius: 24px;
-    clip: true;
+// Marks the chosen place in a field or wheel.
+component Ring inherits Rectangle {
+    width: 28px; height: 28px;
+    border-radius: 14px; border-width: 3px; border-color: white;
+    Rectangle { width: 22px; height: 22px; border-radius: 11px; border-width: 1px; border-color: #1d1b20; }
+}
+
+// Hues around the circle from red at the top, paler towards the middle. Reports only where the finger leaves it.
+component Wheel inherits Rectangle {
+    property <bool> chosen;
+    // Hue in degrees and saturation from 0 to 1.
+    property <float> hue;
+    property <float> saturation;
+    callback picked(hue: float, saturation: float);
+    height: self.width;
+    border-radius: self.width / 2;
+    background: @conic-gradient(#ff0000 0deg, #ffff00 60deg, #00ff00 120deg, #00ffff 180deg, #0000ff 240deg, #ff00ff 300deg, #ff0000 360deg);
     accessible-role: slider;
-    if root.fade: Rectangle { background: @linear-gradient(180deg, #ffffff00 0%, #ffffff 100%); }
-    if root.at-x >= 0: Rectangle {
-        x: root.at-x * root.width - 14px; y: root.at-y * root.height - 14px; width: 28px; height: 28px;
-        border-radius: 14px; border-width: 3px; border-color: white;
-        background: transparent;
-        Rectangle { width: 22px; height: 22px; border-radius: 11px; border-width: 1px; border-color: #1d1b20; }
+    // The gradient ends at the corners of the square, so the circle's edge is at 70.7%.
+    Rectangle { border-radius: root.border-radius; background: @radial-gradient(circle, #ffffff 0%, #ffffff00 70.7%); }
+    if root.chosen: Ring {
+        x: root.width / 2 * (1 + root.saturation * sin(root.hue * 1deg)) - 14px;
+        y: root.height / 2 * (1 - root.saturation * cos(root.hue * 1deg)) - 14px;
     }
-    touch := TouchArea {
+    TouchArea {
         function follow() {
-            root.at-x = clamp(self.mouse-x / self.width, 0, 1);
-            root.at-y = root.fade ? clamp(self.mouse-y / self.height, 0, 1) : 0.5;
+            let right = self.mouse-x / (self.width / 2) - 1;
+            let up = 1 - self.mouse-y / (self.height / 2);
+            root.hue = mod(atan2(right, up) / 1deg + 360, 360);
+            root.saturation = min(1, sqrt(right * right + up * up));
+            root.chosen = true;
         }
         pointer-event(e) => {
             if e.kind == PointerEventKind.down { self.follow(); }
-            if e.kind == PointerEventKind.up { root.picked(root.at-x, root.at-y); }
+            if e.kind == PointerEventKind.up { root.picked(root.hue, root.saturation); }
+        }
+        moved => { self.follow(); }
+    }
+}
+
+// An upright strip of colours to touch or drag over. Reports only where the finger leaves it.
+component Field inherits Rectangle {
+    property <float> level: -1;
+    // From 0 at the bottom to 1 at the top.
+    callback picked(level: float);
+    border-radius: 24px;
+    clip: true;
+    accessible-role: slider;
+    if root.level >= 0: Ring { x: (root.width - 28px) / 2; y: (1 - root.level) * root.height - 14px; }
+    touch := TouchArea {
+        function follow() {
+            root.level = 1 - clamp(self.mouse-y / self.height, 0, 1);
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { self.follow(); }
+            if e.kind == PointerEventKind.up { root.picked(root.level); }
         }
         moved => { self.follow(); }
     }
@@ -123,18 +153,16 @@ export component LightControls inherits Rectangle {
         }
 
         if Home.popup-picking: Label { x: 320px; y: 108px; text: "New preset"; size: 18px; }
-        if Home.popup-picking && Home.popup-has-colour: Field {
-            x: 320px; y: 144px; width: 496px; height: Home.popup-has-temperature ? 160px : 240px;
+        if Home.popup-picking && Home.popup-has-colour: Wheel {
+            x: 320px; y: 144px; width: 248px;
             accessible-label: "Color";
-            background: @linear-gradient(90deg, #ff0000 0%, #ffff00 16.67%, #00ff00 33.33%, #00ffff 50%, #0000ff 66.67%, #ff00ff 83.33%, #ff0000 100%);
-            fade: true;
-            picked(x, y) => { Home.request-pick-colour(min(359, x * 360), 100 - y * 100); }
+            picked(hue, saturation) => { Home.request-pick-colour(min(359, hue), saturation * 100); }
         }
         if Home.popup-picking && Home.popup-has-temperature: Field {
-            x: 320px; y: Home.popup-has-colour ? 324px : 144px; width: 496px; height: 60px;
+            x: Home.popup-has-colour ? 668px : 320px; y: 144px; width: 72px; height: 248px;
             accessible-label: "Temperature";
-            background: @linear-gradient(90deg, Home.popup-warmest 0%, Home.popup-middle 50%, Home.popup-coolest 100%);
-            picked(x, y) => { Home.request-pick-temperature(x); }
+            background: @linear-gradient(0deg, Home.popup-warmest 0%, Home.popup-middle 50%, Home.popup-coolest 100%);
+            picked(level) => { Home.request-pick-temperature(level); }
         }
         if Home.popup-picking: Rectangle {
             x: 320px; y: 408px; width: 496px; height: 56px;

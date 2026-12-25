@@ -292,7 +292,7 @@ export struct DashboardOption { title: string, path: string }
 
 export global Setup {
     in-out property <bool> open;
-    // 0 network, 1 display, 2 notifications, 3 voice, 4 logs, 5 sound.
+    // 0 network, 1 display, 2 notifications, 3 voice, 4 logs, 5 sound, 6 keyboard.
     in-out property <int> section: 1;
     in-out property <string> status: "Not connected";
 
@@ -341,6 +341,10 @@ export global Voice {
     in-out property <string> key;
     in-out property <int> port: 6053;
 
+    // Home Assistant's assistants, and the one that answers here. None until it knows this display.
+    in-out property <[DashboardOption]> assistants;
+    in-out property <string> assistant;
+
     // Sound devices by name. Empty for the system's default.
     in-out property <string> microphone;
     in-out property <string> speaker;
@@ -356,8 +360,25 @@ export global Voice {
     callback finished-speaking();
     callback changed-setting();
     callback pair();
+    callback choose-assistant(name: string);
     // Looks up `microphones` and `speakers` again.
     callback list-devices();
+}
+
+// The keyboard on the screen. `Setup.changed-setting` saves the choices.
+export global Keyboard {
+    in-out property <bool> enabled;
+    in-out property <bool> number-row: true;
+    in-out property <bool> borders: true;
+    in-out property <bool> popups: true;
+    in property <bool> dark: Setup.dark;
+    in property <bool> can-paste;
+    // What takes over when this one is off.
+    in property <string> alternative: "Off";
+
+    // Types into the field that has the focus.
+    callback key(text: string);
+    callback paste();
 }
 
 // Calls from the app's own threads into the window's thread.

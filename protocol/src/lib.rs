@@ -75,6 +75,9 @@ pub struct ServiceSettings {
     pub name: String,
     pub port: u16,
     pub key: String,
+    /// Identifies this display's device in Home Assistant.
+    #[serde(default)]
+    pub mac: String,
     #[serde(default)]
     pub player: PlayerChoices,
     #[serde(default)]

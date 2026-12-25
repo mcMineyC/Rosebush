@@ -9,12 +9,13 @@ use crate::presets;
 use crate::settings::Settings;
 use crate::sync::{self, Shared};
 use crate::{
-    Agenda, Alerts, Backend, CalendarDay, CalendarEvent, Clock, DashBadge, DashGroup, DashHeading, DashTile, DashboardOption, Home, MainWindow, MaterialPalette, MaterialSchemes, NotificationRow, Planner, PlannerBlock, PlannerDay, Player, Routine, Setup, Sounds, Voice,
+    Agenda, Alerts, Backend, CalendarDay, CalendarEvent, Clock, DashBadge, DashGroup, DashHeading, DashTile, DashboardOption, Home, Keyboard, MainWindow, MaterialPalette, MaterialSchemes, NotificationRow, Planner, PlannerBlock, PlannerDay, Player, Routine, Setup, Sounds, Voice,
     clock, logging, theme,
 };
 use chrono::NaiveDate;
 use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoiceChoices, VoicePhase, VoiceState, Volumes};
 use serde_json::{Value, json};
+use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Global, Model as _, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -26,6 +27,18 @@ const BANNER_TIME: Duration = Duration::from_secs(6);
 /// Wait for more taps before sending a new temperature.
 const TEMPERATURE_DELAY: Duration = Duration::from_millis(600);
 const SAVE_DELAY: Duration = Duration::from_secs(1);
+/// Seconds without the voice connection until this display looks whether its address has changed, and between two looks.
+const VOICE_PATIENCE: u32 = 15;
+
+/// Presses these keys together, for the field that has the focus.
+fn press(ui: &MainWindow, keys: &[SharedString]) {
+    for text in keys {
+        ui.window().dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    }
+    for text in keys.iter().rev() {
+        ui.window().dispatch_event(WindowEvent::KeyReleased { text: text.clone() });
+    }
+}
 
 struct Action {
     settings: Settings,
@@ -65,6 +78,13 @@ pub struct App {
     covers: Cell<usize>,
     /// The colour to save as a light's new preset.
     picked: RefCell<Option<Value>>,
+    /// Seconds that Home Assistant has not been using the voice satellite.
+    voice_missing: Cell<u32>,
+    voice_was_connected: Cell<bool>,
+    /// Held by the thread that looks, so that only one runs.
+    voice_look: Arc<Mutex<()>>,
+    /// The address that a background thread found for `Settings::voice_address`.
+    new_voice_address: Arc<Mutex<Option<String>>>,
 }
 
 impl App {
@@ -100,6 +120,10 @@ impl App {
             cover: RefCell::default(),
             covers: Cell::default(),
             picked: RefCell::default(),
+            voice_missing: Cell::default(),
+            voice_was_connected: Cell::default(),
+            voice_look: Arc::default(),
+            new_voice_address: Arc::default(),
             settings: RefCell::new(settings),
         });
         app.show_settings(ui);
@@ -272,8 +296,13 @@ impl App {
         on!(Voice.on_list_devices() => |app, _, ()| {
             app.request(&Request::ListDevices);
         });
+        on!(Voice.on_choose_assistant(name) => |app, _, name: SharedString| app.choose_assistant(&name));
         on!(Voice.on_pair() => |app, ui, ()| app.pair_voice(ui));
         on!(Voice.on_changed_setting() => |app, ui, ()| app.change_voice(ui));
+
+        on!(Keyboard.on_key(text) => |_, ui, text: SharedString| press(ui, &[text]));
+        // The usual shortcut, which text fields understand on every system.
+        on!(Keyboard.on_paste() => |_, ui, ()| press(ui, &[Key::Control.into(), "v".into()]));
 
         on!(Setup.on_connect() => |app, ui, ()| app.connect(ui));
         on!(Setup.on_changed_setting() => |app, ui, ()| app.change_settings(ui));
@@ -305,6 +334,14 @@ impl App {
         setup.set_browser_mod(settings.browser_mod_enabled);
         setup.set_browser_id(settings.browser_mod_browser_id.as_str().into());
         setup.set_log_level(settings.log_level.as_str().into());
+        let keyboard = ui.global::<Keyboard>();
+        keyboard.set_enabled(settings.keyboard.enabled);
+        keyboard.set_number_row(settings.keyboard.number_row);
+        keyboard.set_borders(settings.keyboard.borders);
+        keyboard.set_popups(settings.keyboard.popups);
+        // The Raspberry Pi has no clipboard that anything else could fill.
+        keyboard.set_can_paste(!cfg!(feature = "kiosk"));
+        keyboard.set_alternative(if cfg!(target_os = "android") { "Android's keyboard" } else { "Off" }.into());
         ui.global::<Home>().set_screen_brightness(settings.device_brightness.clamp(5., 100.));
         ui.global::<Alerts>().set_do_not_disturb(settings.do_not_disturb);
         self.show_theme(ui, &settings);
@@ -329,7 +366,12 @@ impl App {
         {
             let mut settings = self.settings.borrow_mut();
             settings.home_assistant_url = setup.get_url().trim().trim_end_matches('/').to_owned();
-            settings.home_assistant_token = setup.get_token().trim().to_owned();
+            let token = setup.get_token().trim().to_owned();
+            if settings.home_assistant_token != token {
+                // Perhaps another Home Assistant, which gets this display only when someone asks for it.
+                settings.voice_address.clear();
+            }
+            settings.home_assistant_token = token;
         }
         self.save();
         self.daemon.send(&Request::HomeAssistant { address: self.settings.borrow().home_assistant_url.clone() });
@@ -350,6 +392,8 @@ impl App {
             settings.theme_seed = setup.get_seed().into();
             settings.browser_mod_enabled = setup.get_browser_mod();
             settings.log_level = setup.get_log_level().into();
+            let keyboard = ui.global::<Keyboard>();
+            settings.keyboard = crate::settings::Keyboard { enabled: keyboard.get_enabled(), number_row: keyboard.get_number_row(), borders: keyboard.get_borders(), popups: keyboard.get_popups() };
         }
         let after = self.settings.borrow().clone();
         self.save();
@@ -387,6 +431,8 @@ impl App {
                     }
                     *self.service.borrow_mut() = service;
                     self.show_service(ui);
+                    // The model may have been waiting for the hardware address.
+                    self.refresh();
                 }
                 Message::Event(Event::Playback(state)) => self.show_playback(ui, state),
                 Message::Event(Event::Cover { image }) => self.show_cover(ui, image),
@@ -462,10 +508,14 @@ impl App {
         let voice = ui.global::<Voice>();
         voice.set_pairing(true);
         voice.set_pair_status("Adding this display…".into());
-        let window = self.ui.clone();
+        let (window, new_address) = (self.ui.clone(), self.new_voice_address.clone());
         thread::spawn(move || {
-            let added = Client::new(&settings.home_assistant_url, &settings.home_assistant_token)
-                .and_then(|client| client.add_esphome_device(service.port, &service.key));
+            let added = Client::new(&settings.home_assistant_url, &settings.home_assistant_token).and_then(|client| {
+                let host = client.own_address()?;
+                client.add_esphome_device(&host, service.port, &service.key)?;
+                *new_address.lock().unwrap() = Some(host);
+                Ok(())
+            });
             match &added {
                 Ok(()) => log::info!("Added this display to Home Assistant"),
                 Err(error) => log::error!("{error}"),
@@ -475,6 +525,48 @@ impl App {
                 voice.set_pairing(false);
                 voice.set_pair_status(added.err().unwrap_or_else(|| "Added. Waiting for Home Assistant to connect.".into()).into());
             });
+        });
+    }
+
+    /// Home Assistant keeps calling the address where it added this display. After a change, for example to a VPN
+    /// where it cannot discover anything, tells it the new one. Called every second.
+    fn follow_address(&self, ui: &MainWindow) {
+        if let Some(address) = self.new_voice_address.lock().unwrap().take()
+            && self.settings.borrow().voice_address != address
+        {
+            self.settings.borrow_mut().voice_address = address;
+            self.save();
+        }
+        let voice = ui.global::<Voice>();
+        let connected = voice.get_connected();
+        let just_connected = connected && !self.voice_was_connected.replace(connected);
+        let usable = voice.get_enabled() && !voice.get_pairing() && self.shared.model().connection == Connection::Connected;
+        if connected || !usable {
+            self.voice_missing.set(0);
+        } else {
+            self.voice_missing.set(self.voice_missing.get() + 1);
+        }
+        let look = self.voice_missing.get() >= VOICE_PATIENCE && !self.settings.borrow().voice_address.is_empty();
+        if !just_connected && !look {
+            return;
+        }
+        self.voice_missing.set(0);
+        let (settings, service) = (self.settings.borrow().clone(), self.service.borrow().clone());
+        let (new_address, looking) = (self.new_voice_address.clone(), self.voice_look.clone());
+        thread::spawn(move || {
+            let Ok(_only) = looking.try_lock() else { return };
+            let found = Client::new(&settings.home_assistant_url, &settings.home_assistant_token).and_then(|client| {
+                let host = client.own_address()?;
+                if look && host != settings.voice_address {
+                    client.add_esphome_device(&host, service.port, &service.key)?;
+                    log::info!("Told Home Assistant the new address of this display");
+                }
+                Ok(host)
+            });
+            match found {
+                Ok(host) => *new_address.lock().unwrap() = Some(host),
+                Err(error) => log::warn!("Could not tell Home Assistant the address of this display: {error}"),
+            }
         });
     }
 
@@ -758,6 +850,7 @@ impl App {
 
     fn tick(self: &Rc<Self>) {
         let Some(ui) = self.ui.upgrade() else { return };
+        self.follow_address(&ui);
         let setup = ui.global::<Setup>();
         if setup.get_open() && setup.get_section() == 4 {
             let lines: Vec<SharedString> = logging::lines().into_iter().map(Into::into).collect();
@@ -829,6 +922,26 @@ impl App {
         if !setup.get_dashboards().iter().eq(options.iter().cloned()) {
             setup.set_dashboards(ModelRc::new(VecModel::from(options)));
         }
+        self.show_assistant(ui, model);
+    }
+
+    /// Home Assistant keeps the choice of assistant, as an entity of this display's device.
+    fn show_assistant(&self, ui: &MainWindow, model: &Model) {
+        let entity = model.assistants.get(&self.service.borrow().mac.to_lowercase());
+        let state = entity.filter(|_| model.connection == Connection::Connected).and_then(|entity| model.states.get(entity));
+        let names = state.and_then(|state| state["attributes"]["options"].as_array()).into_iter().flatten().filter_map(Value::as_str);
+        // Home Assistant's word for the assistant that is marked with a star there.
+        let options: Vec<_> = names.map(|name| DashboardOption { title: if name == "preferred" { "Preferred" } else { name }.into(), path: name.into() }).collect();
+        let voice = ui.global::<Voice>();
+        voice.set_assistant(state.and_then(|state| state["state"].as_str()).unwrap_or_default().into());
+        if !voice.get_assistants().iter().eq(options.iter().cloned()) {
+            voice.set_assistants(ModelRc::new(VecModel::from(options)));
+        }
+    }
+
+    fn choose_assistant(self: &Rc<Self>, name: &str) {
+        let entity = self.shared.model().assistants.get(&self.service.borrow().mac.to_lowercase()).cloned().unwrap_or_default();
+        self.act(vec![entity], "select", "select_option", json!({"option": name}), |state| state["state"] = name.into());
     }
 
     fn show(self: &Rc<Self>, ui: &MainWindow, view: &View) {

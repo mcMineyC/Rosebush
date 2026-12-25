@@ -2,7 +2,7 @@
 // in Figma: categories on the left, the chosen one's details on the right.
 import { MaterialPalette, Icon, IconButton, TonalButton, FilledButton, Slider, Switch, TextField, ScrollView, StateLayerArea, VerticalDivider } from "@material";
 import { Label } from "tiles.slint";
-import { Setup, Home, Player, Alerts, Voice, Sounds } from "state.slint";
+import { Setup, Home, Player, Alerts, Voice, Sounds, Keyboard } from "state.slint";
 import { AppIcons } from "icons.slint";
 import { Theme } from "theme.slint";
 
@@ -29,7 +29,7 @@ component Category inherits Rectangle {
     callback clicked;
     property <color> foreground: root.selected ? MaterialPalette.on_primary_container : MaterialPalette.on_surface;
     width: 344px;
-    height: 64px;
+    height: 60px;
     border-radius: Theme.corner-xl;
     background: root.selected ? MaterialPalette.primary_container : transparent;
     accessible-role: tab;
@@ -37,9 +37,9 @@ component Category inherits Rectangle {
     accessible-item-selected: root.selected;
     accessible-action-default => { root.clicked(); }
     StateLayerArea { width: 100%; height: 100%; border_radius: root.border-radius; color: root.foreground; clicked => { root.clicked(); } }
-    Icon { x: 18px; y: 20px; width: 24px; source: root.icon; colorize: root.foreground; }
-    Label { x: 58px; y: 11px; width: 270px; text: root.title; color: root.foreground; }
-    Label { x: 58px; y: 35px; width: 270px; text: root.summary; size: 14px; color: root.selected ? root.foreground : MaterialPalette.on_surface_variant; }
+    Icon { x: 18px; y: 18px; width: 24px; source: root.icon; colorize: root.foreground; }
+    Label { x: 58px; y: 9px; width: 270px; text: root.title; color: root.foreground; }
+    Label { x: 58px; y: 33px; width: 270px; text: root.summary; size: 14px; color: root.selected ? root.foreground : MaterialPalette.on_surface_variant; }
 }
 
 // One setting: icon, name and value on the left, its control on the right.
@@ -360,7 +360,7 @@ component NotificationSettings inherits Page {
 component VoiceSettings inherits Page {
     icon: AppIcons.mic; title: "Voice";
     text: Voice.connected ? "Home Assistant uses this screen as a voice satellite" : Voice.pair-status != "" ? Voice.pair-status : "Add this screen with the button, or add the ESPHome device “" + Voice.name + "” in Home Assistant with the key below";
-    end: 546px;
+    end: 552px + assistant.height;
     if Voice.enabled && !Voice.connected: FilledButton {
         x: 352px; y: 20px; width: 210px; height: 48px;
         text: "Add to Home Assistant"; enabled: !Voice.pairing;
@@ -381,6 +381,20 @@ component VoiceSettings inherits Page {
             clicked => { Voice.wake-word = word.path; Voice.changed-setting(); }
         }
     }
+    assistant := Rectangle {
+        x: 20px; y: 552px; width: 550px;
+        height: Voice.assistants.length == 0 ? 72px : 36px + ceil(Voice.assistants.length / 2) * 52px;
+        border-radius: 20px;
+        background: MaterialPalette.surface_container_high;
+        Label { x: 20px; y: 8px; text: "Assistant"; }
+        if Voice.assistants.length == 0: Label { x: 20px; y: 36px; text: "Add this screen to Home Assistant to choose one."; size: 14px; color: MaterialPalette.on_surface_variant; }
+        for option[i] in Voice.assistants: Pill {
+            x: 16px + mod(i, 2) * 261px; y: 32px + floor(i / 2) * 52px; width: 255px;
+            text: option.title;
+            selected: option.path == Voice.assistant;
+            clicked => { Voice.choose-assistant(option.path); }
+        }
+    }
 }
 
 component LogSettings inherits Page {
@@ -399,6 +413,15 @@ component LogSettings inherits Page {
         // Newest first.
         for line in Setup.logs: Label { text: line; size: 13px; wrap: word-wrap; color: MaterialPalette.on_surface_variant; }
     }
+}
+
+component KeyboardSettings inherits Page {
+    icon: AppIcons.keyboard; title: "Keyboard"; text: "Tap a text field to type on the screen";
+    end: 126px + 87px + 24px + 3 * 72px + 2 * 4px;
+    SwitchRow { y: 126px; icon: AppIcons.keyboard; name: "On-screen keyboard"; value: self.checked ? "On" : Keyboard.alternative; checked <=> Keyboard.enabled; toggled => { Setup.changed-setting(); } }
+    SwitchItem { y: 237px; first: true; icon: AppIcons.keyboard; name: "Number row"; value: self.checked ? "Always shown" : "Hold a key in the top row for its number"; checked <=> Keyboard.number-row; toggled => { Setup.changed-setting(); } }
+    SwitchItem { y: 313px; icon: AppIcons.palette; name: "Key borders"; checked <=> Keyboard.borders; toggled => { Setup.changed-setting(); } }
+    SwitchItem { y: 389px; last: true; icon: AppIcons.search; name: "Popup on keypress"; checked <=> Keyboard.popups; toggled => { Setup.changed-setting(); } }
 }
 
 export component SettingsPanel inherits Rectangle {
@@ -438,14 +461,15 @@ export component SettingsPanel inherits Rectangle {
         for category in [
             { id: 1, icon: AppIcons.light-mode, title: "Display", summary: "Brightness & theme", a: "brightness", b: "dark theme", c: "color", d: "24-hour clock", e: "start week on monday", f: "return to for you" },
             { id: 5, icon: AppIcons.volume-up, title: "Sound", summary: "Volume, microphone & speaker", a: "media volume", b: "volume", c: "do not disturb", d: "speaker", e: "microphone" },
-            { id: 3, icon: AppIcons.mic, title: "Voice", summary: !Voice.enabled ? "Off" : Voice.connected ? "Connected" : "Not connected", a: "microphone", b: "wake word", c: "assistant", d: "encryption key", e: "satellite" },
+            { id: 3, icon: AppIcons.mic, title: "Voice", summary: !Voice.enabled ? "Off" : Voice.connected ? "Connected" : "Not connected", a: "microphone", b: "wake word", c: "assistant", d: "encryption key", e: "satellite", f: "pipeline" },
             { id: 0, icon: AppIcons.wifi, title: "Network", summary: Setup.status, a: "home assistant", b: "address", c: "token", d: "dashboard", e: "dashboard" },
             { id: 2, icon: AppIcons.notifications, title: "Notifications", summary: "Action & test", a: "action", b: "home assistant", c: "browser mod", d: "test", e: "test" },
             { id: 4, icon: AppIcons.description, title: "Logs", summary: "Recent activity", a: "errors", b: "activity", c: "detailed", d: "normal", e: "normal" },
+            { id: 6, icon: AppIcons.keyboard, title: "Keyboard", summary: !Keyboard.enabled ? Keyboard.alternative : "On screen", a: "on-screen keyboard", b: "number row", c: "key borders", d: "popup on keypress", e: "typing" },
         ]: Rectangle {
             property <bool> shown: root.matches(category.title.to-lowercase(), category.a, category.b, category.c, category.d, category.e, category.f)
                 || (category.id == 5 && root.matches("sendspin player", "player", "assistant volume", "notification sound", "speaker delay", "delay", "delay"));
-            height: self.shown ? 70px : 0px;
+            height: self.shown ? 64px : 0px;
             visible: self.shown;
             Category {
                 x: 0; y: 0;
@@ -469,5 +493,6 @@ export component SettingsPanel inherits Rectangle {
         if Setup.section == 3: VoiceSettings { width: 100%; height: 100%; }
         if Setup.section == 4: LogSettings { width: 100%; height: 100%; }
         if Setup.section == 5: SoundSettings { width: 100%; height: 100%; }
+        if Setup.section == 6: KeyboardSettings { width: 100%; height: 100%; }
     }
 }

@@ -229,6 +229,7 @@ impl Service {
             name: settings.voice.name.clone(),
             port: settings.voice.port,
             key: settings.voice.key.clone(),
+            mac: settings.voice.mac.clone(),
             player: PlayerChoices { enabled: settings.sendspin.enabled, delay: settings.sendspin.delay },
             volumes: Volumes { media: percent(settings.voice.media_volume), assistant: percent(settings.voice.volume), notification: percent(settings.notification_volume) },
             notification_sound: settings.notification_sound.clone(),
