@@ -396,6 +396,7 @@ fn states() -> BTreeMap<String, Value> {
         ("script.good_morning", "off", json!({"friendly_name": "Good morning"})),
         ("script.leaving", "off", json!({"friendly_name": "Leaving home"})),
         ("input_boolean.away", "on", json!({"friendly_name": "Away"})),
+        ("input_boolean.favourites", "off", json!({"friendly_name": "Favourites"})),
         ("input_boolean.routines", "on", json!({"friendly_name": "Routines"})),
         ("calendar.family", "off", json!({"friendly_name": "Family"})),
     ]
@@ -419,6 +420,12 @@ fn dashboard() -> Value {
             {"type": "tile", "entity": "sensor.phone_next_alarm"},
         ]},
         {"cards": [{"type": "custom:calendar-card-pro", "entities": [{"entity": "calendar.family"}]}, {"type": "weather-forecast", "entity": "weather.home"}, {"type": "tile", "entity": "sensor.power"}, {"type": "light", "entity": "light.bed"}]},
+        {"visibility": [{"condition": "state", "entity": "input_boolean.favourites", "state": "on"}], "cards": [
+            {"type": "heading", "heading": "For you"},
+            {"type": "tile", "entity": "switch.grill", "visibility": [{"condition": "state", "entity": "input_boolean.away", "state": "off"}]},
+            {"type": "light", "entity": "light.strip"},
+            {"type": "tile", "entity": "switch.chargers", "visibility": [{"condition": "state", "entity": "input_boolean.away", "state": "on"}]},
+        ]},
         {"visibility": [{"condition": "state", "entity": "input_boolean.routines", "state": "on"}], "cards": [
             {"type": "heading", "heading": "Routines"},
             {"type": "tile", "entity": "script.good_morning", "icon": "mdi:weather-sunset-up"},

@@ -1,5 +1,6 @@
 import { MaterialPalette } from "@material";
-import { SliderTile, ClimateTile, Tile, Label, Glyph } from "../tiles.slint";
+import { Label, Glyph } from "../tiles.slint";
+import { DashboardTile } from "../dashboard_tile.slint";
 import { CalendarTile } from "../calendar.slint";
 import { Home } from "../state.slint";
 import { Theme } from "../theme.slint";
@@ -55,27 +56,7 @@ export component HomeControlPage {
         }
         for tile in Home.tiles: Rectangle {
             x: tile.x; y: root.top + tile.y; width: tile.width; height: tile.height;
-            if tile.kind == "slider": SliderTile {
-                width: 100%; height: 100%;
-                glyph: tile.glyph; glyph-font: tile.glyph-font; title: tile.title; value: tile.level; on: tile.on; available: tile.clickable;
-                switched(on) => { Home.switch-light(tile.entity, on); }
-                level-set(level) => { Home.set-level(tile.entity, level); }
-                held => { Home.open-light(tile.entity, tile.title, tile.on, tile.level); }
-            }
-            if tile.kind == "climate": ClimateTile {
-                width: 100%; height: 100%;
-                title: tile.title; glyph: tile.glyph; glyph-font: tile.glyph-font; status: tile.status;
-                target: tile.target; minimum: tile.minimum; maximum: tile.maximum; available: tile.clickable;
-                target-set(target) => { Home.request-temperature(tile.entity, target); }
-            }
-            if tile.kind == "tile": Tile {
-                width: 100%; height: 100%;
-                clickable: tile.clickable;
-                glyph: tile.glyph; glyph-font: tile.glyph-font; title: tile.title; status: tile.status;
-                background: tile.on ? MaterialPalette.tertiary_container : MaterialPalette.surface_container_high;
-                foreground: tile.on ? MaterialPalette.on_tertiary_container : MaterialPalette.on_surface;
-                clicked => { Home.request-tile(tile.entity); }
-            }
+            if tile.kind != "calendar": DashboardTile { width: 100%; height: 100%; tile: tile; }
             if tile.kind == "calendar": CalendarTile {
                 width: 100%; height: 100%;
                 days: tile.days;

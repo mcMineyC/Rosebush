@@ -56,6 +56,8 @@ export global Home {
     in-out property <int> target-maximum: 30;
     in-out property <string> climate-status: "Heating";
 
+    // The first visible cards of the dashboard's "For you" section, at most two. Without any, the light and climate above show.
+    in-out property <[DashTile]> favourites;
     // From the dashboard's "Routines" section, as far as their conditions hold. Empty hides the card.
     in-out property <[Routine]> routines: [{ title: "Good morning", status: "Tap to run", glyph: "\u{f059c}", glyph-font: "Material Design Icons", clickable: true }];
 

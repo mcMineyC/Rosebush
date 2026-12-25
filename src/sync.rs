@@ -1,7 +1,7 @@
 //! Keeps the model in step with Home Assistant from a background thread.
 use crate::clock;
 use crate::companion::{self, Push};
-use crate::home_assistant::{Card, Client, Error, Session, parse_badges, parse_dashboard};
+use crate::home_assistant::{Card, Client, Error, Place, Session, parse_badges, parse_dashboard};
 use crate::model::{Connection, IconRules, Model};
 use crate::planner::month_range;
 use crate::presets;
@@ -241,9 +241,9 @@ fn fetch_cards(session: &mut Session, path: &str) -> Result<(Vec<Card>, Vec<Valu
     Ok(match session.call(json!({"type": "lovelace/config", "url_path": path}))? {
         Ok(config) => {
             let cards = parse_dashboard(&config);
-            for card in cards.iter().filter(|card| card.routine) {
+            for card in cards.iter().filter(|card| card.place != Place::HomeControl) {
                 for kind in visibility::unknown_kinds(&card.visibility) {
-                    log::warn!("The routine {} stays hidden: Rosebud does not know \"{kind}\" conditions", card.title.as_deref().or(card.entities.first().map(String::as_str)).unwrap_or("without a name"));
+                    log::warn!("The card {} stays hidden: Rosebud does not know \"{kind}\" conditions", card.title.as_deref().or(card.entities.first().map(String::as_str)).unwrap_or("without a name"));
                 }
             }
             (cards, parse_badges(&config))

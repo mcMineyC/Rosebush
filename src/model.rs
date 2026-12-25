@@ -1,6 +1,6 @@
 //! What the app knows about the home, and how that becomes what the screen shows.
 //! Nothing here touches the window or the network.
-use crate::home_assistant::{CalendarEvent, Card};
+use crate::home_assistant::{CalendarEvent, Card, Place};
 use crate::icons::{self, Icon};
 use crate::presets;
 use crate::planner::{Page, Planner};
@@ -234,6 +234,8 @@ pub struct View {
     pub climate: Climate,
     pub media: Media,
     pub agenda: Agenda,
+    /// At the top right of the For you page. Without any, `light` and `climate` show there.
+    pub favourites: Vec<Tile>,
     pub routines: Vec<Routine>,
     pub badges: Vec<Badge>,
     pub layout: Layout,
@@ -285,7 +287,7 @@ impl Model {
     }
 
     fn on_dashboard(&self) -> impl Iterator<Item = &String> {
-        self.cards.iter().filter(|card| !card.routine).flat_map(|card| &card.entities).filter(|entity| self.states.contains_key(*entity))
+        self.cards.iter().filter(|card| card.place == Place::HomeControl).flat_map(|card| &card.entities).filter(|entity| self.states.contains_key(*entity))
     }
 
     /// The chosen entity, else the first one of its kind on the dashboard, else the first one anywhere.
@@ -311,6 +313,7 @@ impl Model {
             climate: self.climate(&chosen.climate),
             media: self.media(&chosen.media_player, now),
             agenda: self.agenda(settings, now),
+            favourites: self.favourites(settings.use_24_hour_mode, now),
             routines: self.routines(settings.use_24_hour_mode, now),
             badges: self.badges(settings.use_24_hour_mode, now),
             layout: self.layout(settings.use_24_hour_mode, now),
@@ -484,11 +487,19 @@ impl Model {
             .collect()
     }
 
+    /// The first two cards of the "For you" section whose conditions hold now. A card with several entities shows its first one.
+    fn favourites(&self, use_24_hour: bool, now: DateTime<FixedOffset>) -> Vec<Tile> {
+        let surroundings = Surroundings { states: &self.states, user: &self.user, now };
+        let visible = self.cards.iter().filter(|card| card.place == Place::ForYou && card.config["disabled"] != true).filter(|card| surroundings.allow(&card.visibility, card.entities.first().map_or("", String::as_str)));
+        // A calendar does not fit there, and has its own place below.
+        visible.filter_map(|card| self.card_tiles(card, use_24_hour, now).into_iter().next()).filter(|tile| tile.kind != "calendar").take(2).collect()
+    }
+
     /// The cards of the "Routines" section whose conditions hold now.
     fn routines(&self, use_24_hour: bool, now: DateTime<FixedOffset>) -> Vec<Routine> {
         let surroundings = Surroundings { states: &self.states, user: &self.user, now };
         let mut routines = Vec::new();
-        for card in self.cards.iter().filter(|card| card.routine && card.config["disabled"] != true) {
+        for card in self.cards.iter().filter(|card| card.place == Place::Routines && card.config["disabled"] != true) {
             let tap = &card.config["tap_action"];
             let own = card.entities.first().map_or("", String::as_str);
             if !surroundings.allow(&card.visibility, own) {
@@ -546,7 +557,7 @@ impl Model {
     fn sections(&self, use_24_hour: bool, now: DateTime<FixedOffset>) -> Vec<Vec<Block>> {
         let mut sections: Vec<Vec<Block>> = Vec::new();
         let mut current = None;
-        for card in self.cards.iter().filter(|card| !card.routine) {
+        for card in self.cards.iter().filter(|card| card.place == Place::HomeControl) {
             if current != Some(card.section) {
                 current = Some(card.section);
                 sections.push(vec![Block { title: card.section_title.clone(), tiles: Vec::new() }]);
@@ -1030,6 +1041,36 @@ mod tests {
         let leaving = model.view(&Settings::default(), now()).routines.remove(1);
         assert_eq!((leaving.status.as_str(), leaving.confirm, leaving.clickable), ("Running", true, true));
         assert_eq!((leaving.domain.as_str(), leaving.service.as_str(), leaving.data), ("script", "turn_on", json!({"entity_id": "script.leaving", "variables": {"fast": true}})));
+    }
+
+    #[test]
+    fn the_for_you_section_gives_its_first_two_visible_cards() {
+        let mut model = model(&[
+            ("light.a", "on", json!({})),
+            ("light.b", "on", json!({})),
+            ("switch.fan", "off", json!({})),
+            ("climate.hall", "heat", json!({"temperature": 20})),
+            ("input_boolean.home", "on", json!({})),
+        ]);
+        let when = |state: &str| json!([{"condition": "state", "entity": "input_boolean.home", "state": state}]);
+        let mut section = json!({"cards": [{"type": "heading", "heading": "For you"},
+            {"type": "markdown", "content": "nothing to show"},
+            {"type": "calendar", "entities": ["calendar.a"]},
+            {"type": "tile", "entity": "switch.fan", "visibility": when("off")},
+            {"type": "entities", "entities": ["light.b", "light.a"]},
+            {"type": "thermostat", "entity": "climate.hall", "name": "Heating", "visibility": when("on")},
+            {"type": "tile", "entity": "light.a", "visibility": when("on")}]});
+        let mut shown = |section: &Value, home: &str| {
+            model.cards = parse_dashboard(&json!({"views": [{"sections": [section, {"cards": [{"type": "tile", "entity": "light.a"}]}]}]}));
+            model.states.insert("input_boolean.home".into(), json!({"state": home, "attributes": {}}));
+            let view = model.view(&Settings::default(), now());
+            assert_eq!(view.layout.tiles.iter().map(|tile| tile.entity.as_str()).collect::<Vec<_>>(), ["light.a"], "the section stays out of Home control");
+            view.favourites.into_iter().map(|tile| (tile.kind, tile.title)).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&section, "on"), [("slider", "b".to_owned()), ("climate", "Heating".to_owned())]);
+        assert_eq!(shown(&section, "off"), [("tile", "fan".to_owned()), ("slider", "b".to_owned())]);
+        section["visibility"] = when("on");
+        assert_eq!(shown(&section, "off"), []);
     }
 
     #[test]

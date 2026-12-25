@@ -38,6 +38,15 @@ Home control shows the dashboard chosen in Settings, Network, and nothing else. 
 Two `custom:material-slider-card` in a section share one place. Icons come from the card, then the entity,
 then Home Assistant's own rules; `mdi:` and Material Symbols (`m3of:` and the like) are built in.
 
+### Cards on the For you page
+
+Give one section of that dashboard the heading "For you". It does not appear on Home control; its first two
+visible cards show at the top right of the For you page, in the order of the dashboard. As conditions change, so do the cards.
+
+- One visible card takes the place of both. If none is visible, or there is no such section, a light and the thermostat show.
+- Cards without an entity and calendars are skipped. A card with several entities shows the first one.
+- Conditions work as for routines, below.
+
 ### Routines
 
 Give one section of that dashboard the heading "Routines". It does not appear on Home control; its cards
