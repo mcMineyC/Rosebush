@@ -389,6 +389,16 @@ impl App {
                     self.show_service(ui);
                 }
                 Message::Event(Event::Playback(state)) => self.show_playback(ui, state),
+                Message::Event(Event::Skip { forward }) => {
+                    let player = ui.global::<Player>();
+                    if !player.get_available() {
+                        self.banner("Nothing is playing", "There is no track to skip.");
+                    } else if forward {
+                        player.invoke_request_next();
+                    } else {
+                        player.invoke_request_previous();
+                    }
+                }
                 Message::Event(Event::Cover { image }) => self.show_cover(ui, image),
                 Message::Event(Event::Voice(state)) => Self::show_conversation(ui, &state),
                 Message::Event(Event::Devices { microphones, speakers }) => {

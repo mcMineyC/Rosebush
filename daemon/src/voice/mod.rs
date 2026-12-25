@@ -303,6 +303,8 @@ struct Engine {
     /// A stopped run still sends events until it ends.
     ignore_run: bool,
     continue_conversation: bool,
+    /// Home Assistant asked something, and listens for the answer.
+    answering: bool,
     media_state: MediaState,
     media_playing: bool,
     /// The name of what Home Assistant plays here.
@@ -347,6 +349,7 @@ impl Engine {
             run_open: false,
             ignore_run: false,
             continue_conversation: false,
+            answering: false,
             media_state: MediaState::Idle,
             media_playing: false,
             media_title: String::new(),
@@ -574,6 +577,7 @@ impl Engine {
 
     fn listen(&mut self) {
         let Some(connection) = self.subscriber() else { return self.go_idle() };
+        self.answering = matches!(self.phase, Phase::FollowUp(_));
         self.outgoing.clear();
         self.run_open = true;
         self.reply_started = false;
@@ -762,6 +766,14 @@ impl Engine {
             // The end of speech recognition.
             4 => {
                 self.heard = get("text");
+                if !self.answering
+                    && let Some(command) = skip_command(&self.heard)
+                    && self.skip(command)
+                {
+                    // Before Home Assistant tries to make sense of it.
+                    self.abort_run();
+                    return self.go_idle();
+                }
                 if self.phase == Phase::Listening { self.set_phase(Phase::Thinking) } else { self.show() }
             }
             // The end of understanding.
@@ -996,6 +1008,22 @@ impl Engine {
         }
     }
 
+    /// Skips a track of whatever plays, here or in Home Assistant. Returns false if Home Assistant has to answer.
+    fn skip(&self, command: PlaybackCommand) -> bool {
+        // A sound that Home Assistant plays here by its address has no tracks.
+        if self.media_playing {
+            return false;
+        }
+        log::info!("Asked by voice for the {} track", command.name());
+        if !self.sendspin.playing && self.service.skip_on_display(command == PlaybackCommand::Next) {
+            return true;
+        }
+        if self.sendspin.has_track() {
+            self.service.control_playback(command);
+        }
+        self.sendspin.has_track()
+    }
+
     fn apply_volumes(&mut self) {
         let music = if self.muted { 0. } else { self.settings.media_volume };
         if let Some(speaker) = &mut self.speaker {
@@ -1104,6 +1132,30 @@ impl Engine {
     }
 }
 
+/// Whether this is nothing but a request to skip a track. Handled here, so that the player need not be exposed to
+/// Assist, where it would take up room in the context of a language model. Longer sentences are for Home Assistant.
+fn skip_command(text: &str) -> Option<PlaybackCommand> {
+    let text = text.to_lowercase();
+    let mut words: Vec<_> = text.split(|character: char| !character.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    // The recording can still contain the end of the wake word.
+    if words.starts_with(&["hey", "jarvis"]) {
+        words.drain(..2);
+    } else if words.starts_with(&["jarvis"]) {
+        words.remove(0);
+    }
+    if words.last() == Some(&"please") {
+        words.pop();
+    }
+    if words.len() > 1 && matches!(words.last(), Some(&("song" | "track"))) {
+        words.pop();
+    }
+    match words[..] {
+        ["next"] => Some(PlaybackCommand::Next),
+        ["previous"] => Some(PlaybackCommand::Previous),
+        _ => None,
+    }
+}
+
 fn media_player() -> Writer {
     // Pause, set volume, mute, play media, stop, play and announce.
     const FEATURES: u64 = 1 | 1 << 2 | 1 << 3 | 1 << 9 | 1 << 12 | 1 << 14 | 1 << 20;
@@ -1163,7 +1215,21 @@ fn fetch(address: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::sources;
+    use super::{skip_command, sources};
+    use rosebush_protocol::PlaybackCommand::{Next, Previous};
+
+    #[test]
+    fn only_a_bare_next_or_previous_skips() {
+        for text in ["next", "Next.", " Hey Jarvis, next!", "Next, please.", "Next song.", "Jarvis, next track, please."] {
+            assert_eq!(skip_command(text), Some(Next), "{text}");
+        }
+        for text in ["Previous.", "hey jarvis previous", "Previous track."] {
+            assert_eq!(skip_command(text), Some(Previous), "{text}");
+        }
+        for text in ["", "Hey Jarvis.", "song", "What is next?", "Next alarm", "What was the previous song?"] {
+            assert_eq!(skip_command(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn home_assistant_sounds_come_from_the_address_that_works_here() {

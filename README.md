@@ -64,6 +64,9 @@ working Assist pipeline with speech-to-text and text-to-speech.
    button on the For you page and speak after the sound. When you have finished, tap the screen to get the
    answer without waiting for the silence to be noticed, or the cross to cancel.
 
+Say only "next" or "previous", with or without "song" or "track", to skip a track of the player shown on the Media page.
+Rosebush does this itself once Home Assistant has recognized the words, so do not expose this display's media players to Assist for it.
+
 Wake words are detected on the device; sound goes to Home Assistant only after one, or after a tap.
 Replies, announcements, timers, follow-up questions and a media player work too. There is no echo
 cancellation, so the wake word is hard to hear over loud music from the same speaker.
@@ -119,7 +122,7 @@ For next, previous, position, shuffle, repeat, the track and its cover, add the 
 "Music Player Daemon (MPD)" as well: this device's address, port 6600, and the password under `remote` in
 `~/.local/share/rosebush/daemon.json`. Give this device a fixed address, because this integration does not find it again by itself.
 
-To say "pause" or "next song", expose these media players to Assist (Settings, Voice assistants, Expose) and
+To say "pause" and other requests beyond "next" and "previous", expose these media players to Assist (Settings, Voice assistants, Expose) and
 put them in the same area as the voice satellite. Whether skipping, shuffle and repeat work depends on what plays the music.
 
 The password goes over the network unencrypted. It allows controlling the music and nothing else. To turn
