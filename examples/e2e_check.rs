@@ -576,9 +576,10 @@ fn main() {
         after(30, |ui| mv(ui, 640., 440.)),
         after(30, |ui| mv(ui, 640., 380.)),
         after(30, |ui| mv(ui, 640., 300.)),
-        after(200, |ui| up(ui, 640., 300.)),
-        after(800, |ui| tap(ui, 934., 419.)),
-        act(|ui| tap(ui, 874., 512.)),
+        after(30, |ui| mv(ui, 640., 200.)),
+        after(200, |ui| up(ui, 640., 200.)),
+        after(800, |ui| tap(ui, 934., 326.)),
+        act(|ui| tap(ui, 874., 419.)),
         act(|_| {
             let saved = Settings::load().unwrap();
             assert_eq!((saved.week_starts_on_monday, saved.return_after_minutes), (true, 5));

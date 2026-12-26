@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo frame</title>
+<style>
+  :root { color-scheme: light dark; --page: #fdf8fd; --text: #1c1b1e; --quiet: #5c5862; --line: #8a8590; --strong: #65558f; --on-strong: #fff; --error: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --page: #141217; --text: #e6e1e6; --quiet: #b5afba; --line: #938f99; --strong: #cfbdfe; --on-strong: #36275d; --error: #f2b8b5; } }
+  body { margin: 0; padding: 32px 24px; background: var(--page); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 400px; margin: 0 auto; }
+  h1 { margin: 0 0 4px; font-size: 28px; font-weight: 500; line-height: 1.25; }
+  p { margin: 0 0 24px; color: var(--quiet); }
+  label { display: block; margin-bottom: 16px; font-size: 14px; color: var(--quiet); }
+  input { display: block; box-sizing: border-box; width: 100%; height: 52px; margin-top: 4px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--text); font: inherit; font-size: 16px; }
+  input:focus { outline: 2px solid var(--strong); border-color: transparent; }
+  button { font: inherit; cursor: pointer; }
+  #send { width: 100%; height: 52px; border: 0; border-radius: 26px; background: var(--strong); color: var(--on-strong); font-weight: 500; }
+  #send:disabled { opacity: .5; }
+  #other { margin-top: 8px; width: 100%; height: 48px; border: 0; background: none; color: var(--strong); }
+  #error { color: var(--error); min-height: 1.5em; margin: 0 0 12px; }
+  [hidden] { display: none !important; }
+</style>
+<main>
+  <h1 id="title">Log in to Immich</h1>
+  <p id="about">The photo frame will show the photos of this account.</p>
+  <form id="form">
+    <label>Server address <input id="server" required inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="photos.example.com"></label>
+    <div id="account">
+      <label>Email <input id="email" type="email" required autocomplete="username"></label>
+      <label>Password <input id="password" type="password" required autocomplete="current-password"></label>
+    </div>
+    <div id="by-key" hidden>
+      <label>API key <input id="key" type="password" autocomplete="off"></label>
+      <p>Make one in Immich's account settings. It needs asset.read, asset.view, album.read and user.read.</p>
+    </div>
+    <p id="error" role="alert"></p>
+    <button id="send">Log in</button>
+    <button id="other" type="button">Use an API key instead</button>
+  </form>
+</main>
+<script>
+  const part = id => document.getElementById(id);
+
+  // SHA-256, because browsers have it only for pages with a certificate.
+  const primes = [];
+  for (let n = 2; primes.length < 64; n++) if (primes.every(p => n % p)) primes.push(n);
+  const fraction = x => (x - Math.floor(x)) * 2 ** 32 | 0;
+  const K = primes.map(p => fraction(Math.cbrt(p)));
+  function sha256(bytes) {
+    const state = primes.slice(0, 8).map(p => fraction(Math.sqrt(p)));
+    const length = (bytes.length + 9 + 63 >> 6) * 64, padded = new Uint8Array(length), view = new DataView(padded.buffer);
+    padded.set(bytes);
+    padded[bytes.length] = 128;
+    view.setUint32(length - 4, bytes.length * 8);
+    const turn = (x, n) => x >>> n | x << 32 - n, w = new Int32Array(64);
+    for (let block = 0; block < length; block += 64) {
+      for (let i = 0; i < 64; i++) {
+        if (i < 16) { w[i] = view.getInt32(block + i * 4); continue; }
+        const a = w[i - 15], b = w[i - 2];
+        w[i] = w[i - 16] + (turn(a, 7) ^ turn(a, 18) ^ a >>> 3) + w[i - 7] + (turn(b, 17) ^ turn(b, 19) ^ b >>> 10);
+      }
+      let [a, b, c, d, e, f, g, h] = state;
+      for (let i = 0; i < 64; i++) {
+        const one = h + (turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)) + (e & f ^ ~e & g) + K[i] + w[i] | 0;
+        const two = (turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)) + (a & b ^ a & c ^ b & c) | 0;
+        [h, g, f, e, d, c, b, a] = [g, f, e, d + one | 0, c, b, a, one + two | 0];
+      }
+      [a, b, c, d, e, f, g, h].forEach((x, i) => state[i] = state[i] + x | 0);
+    }
+    const result = new DataView(new ArrayBuffer(32));
+    state.forEach((x, i) => result.setInt32(i * 4, x));
+    return new Uint8Array(result.buffer);
+  }
+  const join = (...parts) => Uint8Array.from(parts.flatMap(part => [...part]));
+  const letters = text => new TextEncoder().encode(text);
+  // For keys of up to 64 bytes.
+  function mac(key, message) {
+    const pad = value => Uint8Array.from({ length: 64 }, (_, i) => (key[i] || 0) ^ value);
+    return sha256(join(pad(0x5c), sha256(join(pad(0x36), message))));
+  }
+  // The other half is `decrypt` in phone.py.
+  function encrypt(key, message) {
+    const start = crypto.getRandomValues(new Uint8Array(16)), secret = mac(key, letters("contents")), contents = letters(message);
+    for (let at = 0; at < contents.length; at += 32) {
+      const number = at / 32, stream = mac(secret, join(start, [number >>> 24, number >>> 16 & 255, number >>> 8 & 255, number & 255]));
+      for (let i = 0; i < 32 && at + i < contents.length; i++) contents[at + i] ^= stream[i];
+    }
+    return join(start, contents, mac(mac(key, letters("proof")), join(start, contents)));
+  }
+
+  let byKey = false;
+  part("other").onclick = () => {
+    byKey = !byKey;
+    part("account").hidden = byKey;
+    part("by-key").hidden = !byKey;
+    part("email").required = part("password").required = !byKey;
+    part("key").required = byKey;
+    part("other").textContent = byKey ? "Use email and password instead" : "Use an API key instead";
+  };
+  part("form").onsubmit = async event => {
+    event.preventDefault();
+    part("error").textContent = "";
+    part("send").disabled = true;
+    part("send").textContent = "Logging in…";
+    let error;
+    try {
+      const code = location.hash.slice(1).replace(/-/g, "+").replace(/_/g, "/");
+      const key = Uint8Array.from(atob(code), letter => letter.charCodeAt(0));
+      const entered = { server: part("server").value };
+      if (byKey) entered.key = part("key").value;
+      else Object.assign(entered, { email: part("email").value, password: part("password").value });
+      const body = btoa(String.fromCharCode(...encrypt(key, JSON.stringify(entered))));
+      error = (await (await fetch("/", { method: "POST", body })).json()).error;
+    } catch {
+      error = "The photo frame does not answer. Scan the code on its screen again.";
+    }
+    part("send").disabled = false;
+    part("send").textContent = "Log in";
+    part("error").textContent = error;
+    if (!error) {
+      part("form").hidden = true;
+      part("title").textContent = "Logged in";
+      part("about").textContent = "The photos appear on the screen. You can close this page.";
+    }
+  };
+</script>
+</html>

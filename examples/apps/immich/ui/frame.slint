@@ -1,0 +1,104 @@
+// The photos, or how to log in. Two layers take turns: the next photo waits in the one that nobody sees.
+import { MaterialPalette, Label, Theme } from "@rosebush";
+import { TonalButton } from "@material";
+
+// The program sets the properties, and hears the callbacks as "input" events such as "State.step".
+export global State {
+    // "message", "login" or "photos".
+    in property <string> mode: "message";
+    in property <string> message;
+    in property <image> code;
+    // The address in the code, or empty if there is no network for a phone.
+    in property <string> site;
+    in property <image> first;
+    in property <image> second;
+    in property <bool> second-shown;
+    // "Fade", "Slide", "Zoom", "Wipe" or "None".
+    in property <string> transition;
+    // 1 to go on, -1 to go back.
+    in property <int> direction: 1;
+    callback step(by: int);
+    callback log-in-here();
+}
+
+component Layer inherits Rectangle {
+    in property <image> picture;
+    in property <bool> shown;
+    // How much of it is here. It comes while `shown` and leaves otherwise.
+    property <float> part: root.shown ? 1 : 0;
+    animate part { duration: State.transition == "None" ? 0ms : 1000ms; easing: ease-in-out; }
+    property <float> side: (root.shown ? 1 : -1) * State.direction;
+    property <float> size: State.transition == "Zoom" ? 1 + (root.shown ? -0.12 : 0.12) * (1 - root.part) : 1;
+    property <bool> wipes: State.transition == "Wipe";
+
+    opacity: State.transition == "Fade" || State.transition == "Zoom" || State.transition == "None" ? root.part : 1;
+    visible: root.part > 0;
+    window := Rectangle {
+        // The one that comes covers what the other one leaves free.
+        x: root.wipes && root.side < 0 ? root.width - self.width : 0px;
+        y: 0px;
+        width: root.wipes ? root.width * root.part : root.width;
+        height: 100%;
+        clip: true;
+        Image {
+            x: (root.width - self.width) / 2 - window.x + (State.transition == "Slide" ? root.side * (1 - root.part) * root.width : 0px);
+            y: (root.height - self.height) / 2;
+            width: root.width * root.size;
+            height: root.height * root.size;
+            source: root.picture;
+            image-fit: contain;
+        }
+    }
+}
+
+export component Frame inherits Rectangle {
+    background: State.mode == "photos" ? black : transparent;
+    clip: true;
+
+    if State.mode == "photos": Rectangle {
+        Layer { width: 100%; height: 100%; picture: State.first; shown: !State.second-shown; }
+        Layer { width: 100%; height: 100%; picture: State.second; shown: State.second-shown; }
+        TouchArea {
+            x: 0; width: root.width / 3;
+            accessible-role: button; accessible-label: "Previous photo";
+            accessible-action-default => { State.step(-1); }
+            clicked => { State.step(-1); }
+        }
+        TouchArea {
+            x: root.width / 3; width: root.width * 2 / 3;
+            accessible-role: button; accessible-label: "Next photo";
+            accessible-action-default => { State.step(1); }
+            clicked => { State.step(1); }
+        }
+    }
+    if State.mode == "message": Label {
+        x: 48px; width: root.width - 96px; height: 100%;
+        horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
+        text: State.message; size: 20px; color: MaterialPalette.on_surface_variant;
+    }
+    if State.mode == "login": HorizontalLayout {
+        width: 100%; height: 100%; alignment: center; spacing: 48px;
+        if State.site != "": VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 296px; height: 296px;
+                border-radius: Theme.corner-xl;
+                background: white;
+                Image { width: 280px; height: 280px; source: State.code; image-rendering: pixelated; accessible-role: image; accessible-label: "QR code for " + State.site; }
+            }
+        }
+        VerticalLayout {
+            width: 400px; alignment: center; spacing: 16px;
+            Label { text: "Log in to Immich"; size: 28px; weight: Theme.medium; }
+            Label {
+                wrap: word-wrap; color: MaterialPalette.on_surface_variant;
+                text: State.site != "" ? "Scan the code with a phone in the same network, and log in there." : "This device has no network that a phone could reach.";
+            }
+            if State.message != "": Label { wrap: word-wrap; text: State.message; color: MaterialPalette.error; }
+            HorizontalLayout {
+                height: 48px; alignment: start;
+                TonalButton { text: "Log in on this device"; clicked => { State.log-in-here(); } }
+            }
+        }
+    }
+}

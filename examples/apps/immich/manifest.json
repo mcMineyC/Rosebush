@@ -1,0 +1,14 @@
+{
+  "id": "dev.rosebush.immich",
+  "name": "Photo frame",
+  "version": "1.0",
+  "api": 1,
+  "description": "Shows the photos of an Immich server, all of them or one album.",
+  "icon": "icon.png",
+  "daemons": [
+    { "name": "main", "run": { "any": ["python3", "main.py"] } }
+  ],
+  "permissions": ["network"],
+  "views": { "main": { "file": "ui/frame.slint", "component": "Frame" } },
+  "display": { "full-screen": true, "title-bar": false }
+}

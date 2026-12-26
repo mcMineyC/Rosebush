@@ -5,7 +5,7 @@ use crate::embed::{self, Frame, Look, Properties};
 use crate::files;
 use crate::layout::{self, Pictures};
 use crate::video::Videos;
-use crate::{AppDialog, AppEntry, AppNode, AppView, AppWidget, Apps as Screen, FilePlace, FileRow, MainWindow, Setup};
+use crate::{AppDialog, AppEntry, AppNode, AppView, AppWidget, Apps as Screen, FilePlace, FileRow, MainWindow, ReturnPlace, Setup};
 use rosebush_protocol::Request;
 use rosebush_protocol::apps::{AppCommand, AppInfo, AppStatus, DialogRequest, Field, Kind, MAIN_VIEW, Node, SETTINGS_VIEW, SlintView, WidgetSize};
 use serde_json::{Value, json};
@@ -21,6 +21,13 @@ use std::time::SystemTime;
 pub type Place = (String, String);
 
 const PAGE: (f32, f32) = (872., 436.);
+const FULL_SCREEN: (f32, f32) = (1024., 536.);
+/// What an app gains without its title bar, as in `AppsPage`.
+const TITLE_BAR: f32 = 56.;
+const FULL_SCREEN_TITLE_BAR: f32 = 64.;
+/// Where the display can return to by itself, besides apps, in the order of the pages.
+const PAGES: [(&str, &str); 4] = [("for-you", "For you"), ("today", "Today"), ("media", "Media"), ("home-control", "Home control")];
+const APPS_PAGE: i32 = 4;
 const PAGE_PADDING: f32 = 24.;
 /// Below the heading, as in `AppOwnSettings`.
 const SETTINGS: (f32, f32) = (590., 472.);
@@ -247,6 +254,29 @@ impl Apps {
             screen.set_settings_entry(entries.iter().find(|entry| entry.id == own_settings).cloned().unwrap_or_default());
             screen.set_items(ModelRc::new(VecModel::from(entries)));
         });
+        self.show_return();
+    }
+
+    /// Works out where the display returns to by itself. An app counts only while it runs, and For you takes its place otherwise.
+    pub fn show_return(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let setup = ui.global::<Setup>();
+        let state = self.state.borrow();
+        let wanted = String::from(setup.get_return_to());
+        let app = wanted.strip_prefix("app:").and_then(|id| state.infos.iter().find(|info| info.id == id));
+        let running = app.filter(|info| info.status == AppStatus::Running);
+        let page = PAGES.iter().position(|(id, _)| *id == wanted).unwrap_or(0);
+        setup.set_return_page(if running.is_some() { APPS_PAGE } else { page as i32 });
+        setup.set_return_app(running.map(|info| info.id.as_str()).unwrap_or_default().into());
+        setup.set_return_name(match app {
+            Some(info) if running.is_none() => format!("{}, once it runs", info.name).into(),
+            Some(info) => info.name.as_str().into(),
+            None => PAGES[page].1.into(),
+        });
+        let pages = PAGES.iter().map(|(id, name)| ReturnPlace { id: (*id).into(), name: (*name).into() });
+        let apps = state.infos.iter().filter(|info| !matches!(info.status, AppStatus::NeedsReview | AppStatus::Unsupported));
+        let apps = apps.map(|info| ReturnPlace { id: format!("app:{}", info.id).into(), name: info.name.as_str().into() });
+        setup.set_return_places(ModelRc::new(VecModel::from_iter(pages.chain(apps))));
     }
 
     fn entry(&self, info: &AppInfo) -> AppEntry {
@@ -268,6 +298,9 @@ impl Apps {
             permissions: ModelRc::new(VecModel::from_iter(info.permissions.iter().map(|permission| SharedString::from(permission.describe())))),
             widgets: info.widgets.len() as i32,
             show_widgets: info.show_widgets,
+            full_screen: info.display.full_screen,
+            // Questions and errors need the way out.
+            title_bar: info.display.title_bar || info.status != AppStatus::Running,
             has_settings: self.state.borrow().roots.contains_key(&(info.id.clone(), SETTINGS_VIEW.into())),
         }
     }
@@ -347,14 +380,12 @@ impl Apps {
     fn open(self: &Rc<Self>, app: &str) {
         self.screen(|screen| {
             let entry = screen.get_items().iter().find(|entry| entry.id == app);
-            if entry.is_none() {
-                screen.set_full_screen(false);
-            }
+            screen.set_full_screen(entry.as_ref().is_some_and(|entry| entry.full_screen));
             screen.set_current(entry.clone().unwrap_or_default());
             if entry.is_some()
                 && let Some(ui) = self.ui.upgrade()
             {
-                ui.set_page(4);
+                ui.set_page(APPS_PAGE);
             }
         });
         self.show_views();
@@ -539,14 +570,17 @@ impl Apps {
 
     // Views
 
-    /// The room for the open app.
-    fn page_size(screen: &Screen) -> (f32, f32) {
-        if screen.get_full_screen() { (1024., 536.) } else { PAGE }
+    /// The room for the open app. It stays the same when the app stops: another size would open the app again, which starts it.
+    fn page_size(&self, screen: &Screen) -> (f32, f32) {
+        let ((width, height), title_bar) = if screen.get_full_screen() { (FULL_SCREEN, FULL_SCREEN_TITLE_BAR) } else { (PAGE, TITLE_BAR) };
+        let current = screen.get_current().id;
+        let has_title_bar = self.state.borrow().infos.iter().find(|info| info.id == current.as_str()).is_none_or(|info| info.display.title_bar);
+        (width, if has_title_bar { height } else { height + title_bar })
     }
 
     fn size(&self, (app, view): &Place, screen: &Screen) -> Option<(f32, f32)> {
         if view == MAIN_VIEW {
-            return (screen.get_current().id == app).then(|| Self::page_size(screen));
+            return (screen.get_current().id == app).then(|| self.page_size(screen));
         }
         if view == SETTINGS_VIEW {
             return (screen.get_settings_entry().id == app).then_some(SETTINGS);
@@ -639,7 +673,7 @@ impl Apps {
     fn show_views(&self) {
         self.screen(|screen| {
             let current = String::from(screen.get_current().id);
-            let content = if current.is_empty() { AppView::default() } else { self.content(&(current, MAIN_VIEW.into()), Self::page_size(screen)) };
+            let content = if current.is_empty() { AppView::default() } else { self.content(&(current, MAIN_VIEW.into()), self.page_size(screen)) };
             screen.set_screen(content);
             let own_settings = String::from(screen.get_settings_entry().id);
             screen.set_settings(if own_settings.is_empty() { AppView::default() } else { self.content(&(own_settings, SETTINGS_VIEW.into()), SETTINGS) });
@@ -677,7 +711,7 @@ impl Apps {
         }
         let current = screen.get_current().id;
         if screen.get_on_page() && !current.is_empty() {
-            open.insert((current.into(), MAIN_VIEW.into()), Self::page_size(&screen));
+            open.insert((current.into(), MAIN_VIEW.into()), self.page_size(&screen));
         }
         let own_settings = screen.get_settings_entry().id;
         if screen.get_on_settings() && !own_settings.is_empty() {

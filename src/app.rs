@@ -339,6 +339,8 @@ impl App {
         setup.set_use_24_hour(settings.use_24_hour_mode);
         setup.set_monday_first(settings.week_starts_on_monday);
         setup.set_return_after(settings.return_after_minutes.min(24 * 60) as i32);
+        setup.set_return_to(settings.return_to.as_str().into());
+        self.apps.show_return();
         setup.set_dark(settings.dark_mode);
         setup.set_seed(settings.theme_seed.as_str().into());
         setup.set_browser_mod(settings.browser_mod_enabled);
@@ -408,6 +410,7 @@ impl App {
             settings.use_24_hour_mode = setup.get_use_24_hour();
             settings.week_starts_on_monday = setup.get_monday_first();
             settings.return_after_minutes = setup.get_return_after().max(0) as u32;
+            settings.return_to = setup.get_return_to().into();
             settings.dark_mode = setup.get_dark();
             settings.theme_seed = setup.get_seed().into();
             settings.browser_mod_enabled = setup.get_browser_mod();
@@ -417,6 +420,7 @@ impl App {
         }
         let after = self.settings.borrow().clone();
         self.save();
+        self.apps.show_return();
         logging::set_level(&after.log_level);
         self.daemon.send(&Request::LogLevel { level: after.log_level.clone() });
         self.show_theme(ui, &after);

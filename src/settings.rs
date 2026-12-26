@@ -22,6 +22,8 @@ pub struct Settings {
     pub week_starts_on_monday: bool,
     /// Minutes without a touch until the display goes back to its first page. 0 for never.
     pub return_after_minutes: u32,
+    /// Where it goes back to: "for-you", "today", "media", "home-control", or "app:" and the id of an app.
+    pub return_to: String,
     pub do_not_disturb: bool,
     pub device_brightness: f32,
     /// Where Home Assistant last reached the voice satellite. Empty until it was added once.
@@ -77,6 +79,7 @@ impl Default for Settings {
             use_24_hour_mode: false,
             week_starts_on_monday: false,
             return_after_minutes: 2,
+            return_to: "for-you".into(),
             do_not_disturb: false,
             device_brightness: 100.0,
             voice_address: String::new(),

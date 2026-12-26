@@ -90,6 +90,24 @@ pub struct Manifest {
     /// All others come from its programs with `AppRequest::Show`.
     #[serde(default)]
     pub views: BTreeMap<String, SlintView>,
+    #[serde(default)]
+    pub display: Display,
+}
+
+/// How the app's own screen starts. The person can still change it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct Display {
+    /// Fills the whole screen as soon as someone opens it.
+    pub full_screen: bool,
+    /// Without it, the app has that room as well. The bar comes back for a moment when someone touches the upper edge.
+    pub title_bar: bool,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self { full_screen: false, title_bar: true }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -516,6 +534,8 @@ pub struct AppInfo {
     pub show_widgets: bool,
     /// With whole paths.
     pub views: BTreeMap<String, SlintView>,
+    #[serde(default)]
+    pub display: Display,
 }
 
 /// What someone does to an app on the display.
@@ -577,6 +597,18 @@ mod tests {
         assert!(check(json!([{"type": "video"}])).is_err());
         assert!(check(json!([{"type": "video", "id": "a"}, {"type": "row", "children": [{"type": "video", "id": "a"}]}])).is_err());
         assert!(is_video_address("rtsp://camera/1") && !is_video_address("file:///etc/passwd") && !is_video_address("concat:a|b"));
+    }
+
+    #[test]
+    fn manifests_say_how_the_app_is_shown() {
+        let display = |value: Value| {
+            let mut changed = manifest();
+            changed["display"] = value;
+            serde_json::from_value::<Manifest>(changed).unwrap().display
+        };
+        assert_eq!(serde_json::from_value::<Manifest>(manifest()).unwrap().display, Display { full_screen: false, title_bar: true });
+        assert_eq!(display(json!({"full-screen": true})), Display { full_screen: true, title_bar: true });
+        assert_eq!(display(json!({"title-bar": false})), Display { full_screen: false, title_bar: false });
     }
 
     #[test]

@@ -43,6 +43,53 @@ component Review inherits Flickable {
     }
 }
 
+// The way back, whose app this is, and the button for the whole screen.
+component TitleBar inherits Rectangle {
+    property <bool> full: Apps.full-screen;
+    property <length> edge: root.full ? 8px : 0px;
+    height: root.full ? 64px : 48px;
+    function resize() { Apps.full-screen = !Apps.full-screen; Apps.moved(); }
+
+    TonalIconButton { x: root.edge; y: root.edge; width: 48px; height: 48px; icon: AppIcons.chevron-left; accessible-label: "All apps"; clicked => { Apps.leave(); } }
+    AppIcon { x: root.edge + 60px; y: root.edge + 6px; width: 36px; entry: Apps.current; }
+    Label { x: root.edge + 108px; y: 0; width: 560px; height: 100%; vertical-alignment: center; text: Apps.current.name; size: 24px; weight: Theme.medium; }
+    Rectangle {
+        x: parent.width - self.width - root.edge; y: root.edge; width: 48px; height: 48px;
+        border-radius: 24px;
+        background: MaterialPalette.secondary_container;
+        accessible-role: button;
+        accessible-label: root.full ? "Leave full screen" : "Full screen";
+        accessible-action-default => { root.resize(); }
+        StateLayerArea { width: 100%; height: 100%; border_radius: 24px; color: MaterialPalette.on_secondary_container; clicked => { root.resize(); } }
+        Glyph { width: 24px; glyph: root.full ? "\u{f0294}" : "\u{f0293}"; font: "Material Design Icons"; color: MaterialPalette.on_secondary_container; }
+    }
+}
+
+// For apps without a title bar. It shows itself for a moment, so that people know where to find it, and again after a touch at the upper edge.
+component HiddenTitleBar inherits Rectangle {
+    property <bool> shown: true;
+    property <string> app: Apps.current.id;
+    changed app => { root.shown = true; }
+    height: 64px;
+    clip: true;
+    Timer { interval: 4s; running: root.shown; triggered => { root.shown = false; } }
+    TouchArea {
+        x: 0; y: 0; height: 28px;
+        accessible-role: button;
+        accessible-label: "Show the title bar";
+        accessible-action-default => { root.shown = true; }
+        pointer-event(event) => { if event.kind == PointerEventKind.down { root.shown = true; } }
+    }
+    Rectangle {
+        x: 0; y: root.shown ? 0px : -root.height; width: 100%; height: 100%;
+        animate y { duration: 250ms; easing: ease-in-out; }
+        visible: self.y > -root.height;
+        background: MaterialPalette.surface_container;
+        TouchArea { }
+        TitleBar { x: Apps.full-screen ? 0px : 8px; y: Apps.full-screen ? 0px : 8px; width: parent.width - 2 * self.x; }
+    }
+}
+
 export component AppsPage inherits Rectangle {
     property <bool> full: Apps.full-screen;
     background: root.full ? MaterialPalette.background : transparent;
@@ -64,21 +111,9 @@ export component AppsPage inherits Rectangle {
         }
     }
     if Apps.current.id != "": Rectangle {
-        TonalIconButton { x: root.full ? 8px : 0px; y: root.full ? 8px : 0px; width: 48px; height: 48px; icon: AppIcons.chevron-left; accessible-label: "All apps"; clicked => { Apps.leave(); } }
-        AppIcon { x: root.full ? 68px : 60px; y: root.full ? 14px : 6px; width: 36px; entry: Apps.current; }
-        Label { x: root.full ? 116px : 108px; y: 0; width: 560px; height: root.full ? 64px : 48px; vertical-alignment: center; text: Apps.current.name; size: 24px; weight: Theme.medium; }
+        if Apps.current.title-bar: TitleBar { x: 0; y: 0; width: 100%; }
         Rectangle {
-            x: parent.width - (root.full ? 56px : 48px); y: root.full ? 8px : 0px; width: 48px; height: 48px;
-            border-radius: 24px;
-            background: MaterialPalette.secondary_container;
-            accessible-role: button;
-            accessible-label: root.full ? "Leave full screen" : "Full screen";
-            accessible-action-default => { Apps.full-screen = !Apps.full-screen; Apps.moved(); }
-            StateLayerArea { width: 100%; height: 100%; border_radius: 24px; color: MaterialPalette.on_secondary_container; clicked => { Apps.full-screen = !Apps.full-screen; Apps.moved(); } }
-            Glyph { width: 24px; glyph: root.full ? "\u{f0294}" : "\u{f0293}"; font: "Material Design Icons"; color: MaterialPalette.on_secondary_container; }
-        }
-        Rectangle {
-            x: 0; y: root.full ? 64px : 56px; width: 100%; height: root.height - self.y;
+            x: 0; y: !Apps.current.title-bar ? 0px : root.full ? 64px : 56px; width: 100%; height: root.height - self.y;
             border-radius: root.full ? 0px : Theme.corner-tile;
             clip: true;
             background: MaterialPalette.surface_container_low;
@@ -89,6 +124,7 @@ export component AppsPage inherits Rectangle {
                 if Apps.current.status != "unsupported": HorizontalLayout { height: 48px; alignment: center; TonalButton { text: "Start again"; clicked => { Apps.command(Apps.current.id, "start"); } } }
             }
             if Apps.current.status == "running": AppViewArea { width: 100%; height: 100%; content: Apps.screen; }
+            if !Apps.current.title-bar: HiddenTitleBar { x: 0; y: 0; width: 100%; }
         }
     }
 }

@@ -171,58 +171,89 @@ component Page inherits ScrollView {
 }
 
 component DisplaySettings inherits Page {
-    icon: AppIcons.light-mode; title: "Display"; text: "Adjust your screen and appearance";
-    end: 678px;
-    Row {
-        y: 126px;
-        icon: AppIcons.light-mode; name: "Brightness level"; value: round(Home.screen-brightness) + "%";
-        Slider {
-            x: 310px; width: 220px; height: 44px;
-            enabled: true;
-            accessible-label: "Brightness level";
-            // Starts from the saved level, then leads. Never fully dark.
-            init => { self.value = Home.screen-brightness; }
-            value_changed(level) => { Home.set-brightness(max(5, round(level))); }
-        }
+    icon: root.choosing ? AppIcons.chevron-left : AppIcons.light-mode; title: root.choosing ? "Return to" : "Display"; text: root.choosing ? "What the display shows when nobody has touched it for a while" : "Adjust your screen and appearance";
+    end: root.choosing ? 126px + Setup.return-places.length * 56px : 771px;
+    // Whether the places to return to are open.
+    property <bool> choosing;
+    changed choosing => { root.content-y = 0; }
+
+    if root.choosing: Rectangle {
+        x: 14px; y: 14px; width: 56px; height: 56px;
+        accessible-role: button;
+        accessible-label: "Back";
+        accessible-action-default => { root.choosing = false; }
+        StateLayerArea { width: 100%; height: 100%; border_radius: 28px; color: MaterialPalette.on_surface; clicked => { root.choosing = false; } }
     }
-    SwitchRow { y: 219px; icon: AppIcons.dark-mode; name: "Dark theme"; checked <=> Setup.dark; toggled => { Setup.changed-setting(); } }
-    SwitchRow { y: 312px; icon: AppIcons.schedule; name: "24-hour clock"; checked <=> Setup.use-24-hour; toggled => { Setup.changed-setting(); } }
-    colour := Row {
-        property <[{ name: string, value: string, c: color }]> seeds: [
-            { name: "Purple", value: "", c: #d0bcff },
-            { name: "Amber", value: "#d8a85e", c: #d8a85e },
-            { name: "Green", value: "#78b6a2", c: #78b6a2 },
-            { name: "Blue", value: "#83a9da", c: #83a9da },
-            { name: "Red", value: "#d88f86", c: #d88f86 },
-        ];
-        y: 405px;
-        icon: AppIcons.palette; name: "Color";
-        value: Setup.seed == "" ? "Purple" : Setup.seed == "#d8a85e" ? "Amber" : Setup.seed == "#78b6a2" ? "Green" : Setup.seed == "#83a9da" ? "Blue" : Setup.seed == "#d88f86" ? "Red" : "Custom";
-        for seed[i] in colour.seeds: Rectangle {
-            property <bool> selected: Setup.seed == seed.value;
-            x: 274px + i * 52px; width: 48px; height: 48px;
-            border-radius: self.selected ? 16px : 24px;
-            background: seed.c;
+    for place[i] in root.choosing ? Setup.return-places : []: Pill {
+        x: 28px; y: 126px + i * 56px; width: 530px;
+        text: place.name;
+        selected: place.id == Setup.return-to;
+        clicked => { Setup.return-to = place.id; root.choosing = false; Setup.changed-setting(); }
+    }
+
+    if !root.choosing: Rectangle {
+        x: 0; y: 0; width: 590px; height: 771px;
+        Row {
+            y: 126px;
+            icon: AppIcons.light-mode; name: "Brightness level"; value: round(Home.screen-brightness) + "%";
+            Slider {
+                x: 310px; width: 220px; height: 44px;
+                enabled: true;
+                accessible-label: "Brightness level";
+                // Starts from the saved level, then leads. Never fully dark.
+                init => { self.value = Home.screen-brightness; }
+                value_changed(level) => { Home.set-brightness(max(5, round(level))); }
+            }
+        }
+        SwitchRow { y: 219px; icon: AppIcons.dark-mode; name: "Dark theme"; checked <=> Setup.dark; toggled => { Setup.changed-setting(); } }
+        SwitchRow { y: 312px; icon: AppIcons.schedule; name: "24-hour clock"; checked <=> Setup.use-24-hour; toggled => { Setup.changed-setting(); } }
+        colour := Row {
+            property <[{ name: string, value: string, c: color }]> seeds: [
+                { name: "Purple", value: "", c: #d0bcff },
+                { name: "Amber", value: "#d8a85e", c: #d8a85e },
+                { name: "Green", value: "#78b6a2", c: #78b6a2 },
+                { name: "Blue", value: "#83a9da", c: #83a9da },
+                { name: "Red", value: "#d88f86", c: #d88f86 },
+            ];
+            y: 405px;
+            icon: AppIcons.palette; name: "Color";
+            value: Setup.seed == "" ? "Purple" : Setup.seed == "#d8a85e" ? "Amber" : Setup.seed == "#78b6a2" ? "Green" : Setup.seed == "#83a9da" ? "Blue" : Setup.seed == "#d88f86" ? "Red" : "Custom";
+            for seed[i] in colour.seeds: Rectangle {
+                property <bool> selected: Setup.seed == seed.value;
+                x: 274px + i * 52px; width: 48px; height: 48px;
+                border-radius: self.selected ? 16px : 24px;
+                background: seed.c;
+                accessible-role: button;
+                accessible-label: seed.name;
+                accessible-checked: self.selected;
+                accessible-action-default => { Setup.seed = seed.value; Setup.changed-setting(); }
+                animate border-radius { duration: 200ms; easing: ease-out; }
+                StateLayerArea { width: 100%; height: 100%; border_radius: parent.border-radius; color: #000000; clicked => { Setup.seed = seed.value; Setup.changed-setting(); } }
+                if self.selected: Icon { width: 24px; source: AppIcons.check; colorize: #1d1b20; }
+            }
+        }
+        SwitchRow { y: 498px; icon: AppIcons.today; name: "Start week on Monday"; checked <=> Setup.monday-first; toggled => { Setup.changed-setting(); } }
+        Row {
+            y: 591px;
+            text-width: 185px;
+            icon: AppIcons.schedule; name: "Return by itself";
+            value: Setup.return-after == 0 ? "Never" : Setup.return-after == 1 ? "After 1 minute" : "After " + Setup.return-after + " minutes";
+            for minutes[i] in [0, 1, 2, 5, 10]: Pill {
+                x: 250px + i * 56px; width: 52px;
+                text: minutes == 0 ? "Off" : minutes;
+                selected: Setup.return-after == minutes;
+                clicked => { Setup.return-after = minutes; Setup.changed-setting(); }
+            }
+        }
+        Row {
+            y: 684px;
+            text-width: 420px;
+            icon: AppIcons.apps; name: "Return to"; value: Setup.return-name;
             accessible-role: button;
-            accessible-label: seed.name;
-            accessible-checked: self.selected;
-            accessible-action-default => { Setup.seed = seed.value; Setup.changed-setting(); }
-            animate border-radius { duration: 200ms; easing: ease-out; }
-            StateLayerArea { width: 100%; height: 100%; border_radius: parent.border-radius; color: #000000; clicked => { Setup.seed = seed.value; Setup.changed-setting(); } }
-            if self.selected: Icon { width: 24px; source: AppIcons.check; colorize: #1d1b20; }
-        }
-    }
-    SwitchRow { y: 498px; icon: AppIcons.today; name: "Start week on Monday"; checked <=> Setup.monday-first; toggled => { Setup.changed-setting(); } }
-    Row {
-        y: 591px;
-        text-width: 185px;
-        icon: AppIcons.schedule; name: "Return to For you";
-        value: Setup.return-after == 0 ? "Never" : Setup.return-after == 1 ? "After 1 minute" : "After " + Setup.return-after + " minutes";
-        for minutes[i] in [0, 1, 2, 5, 10]: Pill {
-            x: 250px + i * 56px; width: 52px;
-            text: minutes == 0 ? "Off" : minutes;
-            selected: Setup.return-after == minutes;
-            clicked => { Setup.return-after = minutes; Setup.changed-setting(); }
+            accessible-label: self.name + ", " + self.value;
+            accessible-action-default => { root.choosing = true; }
+            StateLayerArea { width: 100%; height: 100%; border_radius: parent.border-radius; color: MaterialPalette.on_surface; clicked => { root.choosing = true; } }
+            Icon { x: 506px; width: 24px; source: AppIcons.chevron-right; colorize: MaterialPalette.on_surface_variant; }
         }
     }
 }
@@ -602,7 +633,7 @@ export component SettingsPanel inherits Rectangle {
             x: 0; y: 0; width: 344px;
             alignment: start;
             for category in [
-                { id: 1, icon: AppIcons.light-mode, title: "Display", summary: "Brightness & theme", a: "brightness", b: "dark theme", c: "color", d: "24-hour clock", e: "start week on monday", f: "return to for you" },
+                { id: 1, icon: AppIcons.light-mode, title: "Display", summary: "Brightness & theme", a: "brightness", b: "dark theme", c: "color", d: "24-hour clock", e: "start week on monday", f: "return to" },
                 { id: 5, icon: AppIcons.volume-up, title: "Sound", summary: "Volume, microphone & speaker", a: "media volume", b: "volume", c: "do not disturb", d: "speaker", e: "microphone" },
                 { id: 3, icon: AppIcons.mic, title: "Voice", summary: !Voice.enabled ? "Off" : Voice.connected ? "Connected" : "Not connected", a: "microphone", b: "wake word", c: "assistant", d: "encryption key", e: "satellite", f: "pipeline" },
                 { id: 7, icon: AppIcons.apps, title: "Apps", summary: Apps.items.length == 0 ? "None installed" : Apps.items.length == 1 ? "1 installed" : Apps.items.length + " installed", a: "apps", b: "widgets", c: "permissions", d: "uninstall", e: "force stop" },

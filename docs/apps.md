@@ -90,6 +90,9 @@ screen that Home Assistant can answer too.
 the app signs in to the server and hands the stream on at an address of its own. All cameras together are pictures, files that it writes again every second under
 the same name, only while someone looks.
 
+[examples/apps/immich](../examples/apps/immich) is a photo frame for [Immich](https://immich.app) 2 and newer. It fades between photos in a Slint file, and someone can log in with a phone: the screen shows a
+QR code for a small page that the app serves. A tap on the photo shows the next one, and one on its left third the one before. The rest is in Settings, Photo frame.
+
 ## How it works
 
     app's programs  <-- run/apps.sock -->  rosebush (service)  <-- run/rosebush.sock -->  rosebud (display)
@@ -189,7 +192,8 @@ The whole conversation of the counter, as it goes over the socket (`>` from the 
   ],
   "permissions": ["home", "hardware"],
   "widgets": [{ "id": "dimmer", "name": "Dimmer", "size": "medium" }],
-  "views": { "dimmer": { "file": "ui/dimmer.slint", "component": "Dimmer" } }
+  "views": { "dimmer": { "file": "ui/dimmer.slint", "component": "Dimmer" } },
+  "display": { "full-screen": false, "title-bar": true }
 }
 ```
 
@@ -205,6 +209,17 @@ The whole conversation of the counter, as it goes over the socket (`>` from the 
 | `permissions` | | See below. |
 | `widgets` | | `id` like above, but not `main` or `settings`. `size` is `small`, `medium` or `large`. |
 | `views` | | Which views are Slint files: `main` or the id of a widget. All others come from `show`. |
+| `display` | | How `main` is shown. With `"full-screen": true` it fills the screen as soon as someone opens the app. With `"title-bar": false` it also gets the room of the bar with its name. Without this field, neither. See below. |
+
+An app without a title bar shows it for four seconds after it opens, and again when someone touches the upper edge. So the upper 28 pixels of `main` belong to Rosebush:
+put nothing there that someone has to tap. The button in the bar still switches between the page and the whole screen. The sizes of `main` are
+
+| | With title bar | Without |
+| --- | --- | --- |
+| On the page | 872 × 436 | 872 × 492 |
+| Full screen | 1024 × 536 | 1024 × 600 |
+
+A person can make any running app the place that the display returns to by itself, in Settings, Display.
 
 ### Permissions
 
@@ -593,7 +608,7 @@ export component Gauge inherits Card {
 }
 ```
 
-The component gets the size of its place, and must fit into 1024 × 536 as well as into the page if it is `main`.
+The component gets the size of its place, and must fit into 1024 × 536 (1024 × 600 without a title bar) as well as into the page if it is `main`.
 
 | Import | What it has |
 | --- | --- |

@@ -290,6 +290,9 @@ export global Alerts {
     callback do-not-disturb-changed(bool);
 }
 
+// Where the display can return to by itself. The id is what `Setup.return-to` holds.
+export struct ReturnPlace { id: string, name: string }
+
 export struct DashboardOption { title: string, path: string }
 
 export global Setup {
@@ -305,8 +308,15 @@ export global Setup {
 
     in-out property <bool> use-24-hour;
     in-out property <bool> monday-first;
-    // Minutes without a touch until the first page comes back. 0 for never.
+    // Minutes without a touch until the display goes back to the place below. 0 for never.
     in-out property <int> return-after: 2;
+    // "for-you", "today", "media", "home-control", or "app:" and the id of an app.
+    in-out property <string> return-to: "for-you";
+    in-out property <string> return-name: "For you";
+    in-out property <[ReturnPlace]> return-places;
+    // The page to go to now, and the app if it is the one of apps.
+    in-out property <int> return-page;
+    in-out property <string> return-app;
     in-out property <bool> dark: true;
     in-out property <string> seed;
 
@@ -449,6 +459,8 @@ export struct AppEntry {
     status: string, status-text: string,
     permissions: [string],
     widgets: int, show-widgets: bool,
+    // How it wants to be shown: from the start on the whole screen, and with its name above it.
+    full-screen: bool, title-bar: bool,
     // Whether it has a place of its own in Settings.
     has-settings: bool,
 }

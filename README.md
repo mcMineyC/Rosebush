@@ -37,7 +37,8 @@ dashboard, or all of them if the dashboard has none. Tap a day to open it.
 Pinch the hours of a week or day to zoom.
 Weeks start on Sunday unless Settings, Display says Monday.
 
-After two minutes without a touch the display returns to the For you page. Change that in Settings, Display.
+After two minutes without a touch the display returns to the For you page. Settings, Display changes the time and the place:
+Today, Media, Home control or an app, such as a photo frame. While that app does not run, For you takes its place.
 
 Home control shows the dashboard chosen in Settings, Network, and nothing else. Each section is one group.
 Two `custom:material-slider-card` in a section share one place. Icons come from the card, then the entity,

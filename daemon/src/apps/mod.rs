@@ -476,6 +476,7 @@ impl Host {
                 widgets: app.manifest.widgets.clone(),
                 show_widgets: app.choices.show_widgets,
                 views: app.manifest.views.iter().map(|(name, view)| (name.clone(), rosebush_protocol::apps::SlintView { file: path(id, &view.file), component: view.component.clone() })).collect(),
+                display: app.manifest.display,
             })
             .collect();
         list.sort_by_key(|app| app.name.to_lowercase());

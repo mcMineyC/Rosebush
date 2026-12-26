@@ -23,6 +23,7 @@ const PORT: u16 = 16055;
 const LOOPBACK: &str = "BlackHole 2ch";
 const PLANT: &str = "dev.rosebush.plant";
 const ALARM: &str = "dev.rosebush.alarm";
+const FRAME: &str = "dev.rosebush.immich";
 /// Where the open app starts, and where the first widget does before anything scrolls.
 const PAGE: (f32, f32) = (76., 148.);
 
@@ -218,6 +219,48 @@ fn main() {
         act(|ui| tap(ui, 100., 116.)),
         act(|ui| assert_eq!(ui.global::<Apps>().get_current().id, "", "the arrow leads back")),
         shot("apps-09-grid"),
+        // An app that fills the screen and has no title bar, except for a moment.
+        drop_app("examples/apps/immich"),
+        until("the photo frame", |ui| status(ui, FRAME) == "needs-review"),
+        act(|ui| ui.global::<Apps>().invoke_command(FRAME.into(), "allow".into())),
+        until("the photo frame", |ui| status(ui, FRAME) == "running"),
+        act(|ui| ui.global::<Apps>().invoke_open(FRAME.into())),
+        act(|ui| assert!(ui.global::<Apps>().get_full_screen() && !ui.global::<Apps>().get_current().title_bar)),
+        until("its view", |ui| ui.global::<Apps>().get_screen().embedded),
+        // A window behind others draws nothing by itself. Then only pictures let the bar appear, and slide away.
+        act(|ui| drop(ui.window().take_snapshot())),
+        after(5000, |ui| drop(ui.window().take_snapshot())),
+        shot("apps-09b-no-title-bar"),
+        act(|ui| tap(ui, 992., 32.)),
+        act(|ui| assert!(ui.global::<Apps>().get_full_screen(), "the bar is gone")),
+        act(|ui| tap(ui, 500., 10.)),
+        act(|ui| drop(ui.window().take_snapshot())),
+        after(600, |ui| tap(ui, 992., 32.)),
+        act(|ui| assert!(!ui.global::<Apps>().get_full_screen(), "the bar came back")),
+        // The display returns to it by itself, as long as it runs.
+        act(|ui| {
+            let setup = ui.global::<Setup>();
+            setup.set_return_to(format!("app:{FRAME}").into());
+            setup.set_return_after(5);
+            setup.invoke_changed_setting();
+            ui.global::<Apps>().invoke_leave();
+            ui.set_page(0);
+        }),
+        act(|ui| ui.set_idle_seconds(299)),
+        until("the photo frame", |ui| ui.get_page() == 4 && ui.global::<Apps>().get_current().id == FRAME && ui.global::<Apps>().get_full_screen()),
+        act(|ui| ui.global::<Apps>().invoke_command(FRAME.into(), "stop".into())),
+        until("it stops, and nothing starts it again", |ui| status(ui, FRAME) == "stopped"),
+        act(|ui| ui.set_idle_seconds(299)),
+        until("the first page instead", |ui| ui.get_page() == 0),
+        act(|ui| {
+            let setup = ui.global::<Setup>();
+            setup.set_return_to("for-you".into());
+            setup.set_return_after(0);
+            setup.invoke_changed_setting();
+        }),
+        act(|ui| ui.global::<Apps>().invoke_command(FRAME.into(), "uninstall".into())),
+        until("it is gone", |ui| status(ui, FRAME).is_empty()),
+        act(|ui| ui.set_page(4)),
         // Widgets, one of them from a Slint file.
         act(|ui| tap(ui, 149., 45.)),
         until("the widgets", |ui| {
