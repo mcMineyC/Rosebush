@@ -89,6 +89,7 @@ impl Default for Settings {
 
 impl Settings {
     pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
+        rosebush_protocol::find_data_directory()?;
         let path = settings_path();
         if !path.exists() {
             let settings = Self::default();

@@ -1,5 +1,5 @@
 //! Unpacks the zip files that people drop, and looks after the folders of the apps.
-use rosebush_protocol::apps::{AppStatus, Manifest, platform};
+use rosebush_protocol::apps::{AppStatus, Manifest, platform, shared_folder};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -15,12 +15,14 @@ const MAX_FILES: usize = 10_000;
 pub struct Folders {
     /// Holds everything below.
     root: PathBuf,
+    /// Files that all apps share.
+    shared: PathBuf,
 }
 
 impl Folders {
     pub fn new(data: &Path) -> std::io::Result<Self> {
-        let folders = Self { root: data.join("apps") };
-        for folder in [folders.root.clone(), folders.drop(), folders.installed(), folders.root.join("data"), folders.root.join("archive")] {
+        let folders = Self { root: data.join("apps"), shared: shared_folder(data) };
+        for folder in [folders.root.clone(), folders.drop(), folders.installed(), folders.root.join("data"), folders.root.join("archive"), folders.shared.clone()] {
             fs::create_dir_all(&folder)?;
             fs::set_permissions(folder, fs::Permissions::from_mode(0o700))?;
         }
@@ -42,6 +44,10 @@ impl Folders {
     /// Stays when the app is updated.
     pub fn data(&self, app: &str) -> PathBuf {
         self.root.join("data").join(app)
+    }
+
+    pub fn shared(&self) -> &Path {
+        &self.shared
     }
 
     pub fn settings(&self) -> PathBuf {
@@ -89,9 +95,9 @@ impl Folders {
         if self.data(app).exists() { fs::remove_dir_all(self.data(app)) } else { Ok(()) }
     }
 
-    /// Finds a file that an app names. It can only be one of its own.
+    /// Finds a file that an app names. It can only be one of its own or a shared one.
     pub fn resolve(&self, app: &str, name: &str) -> Option<PathBuf> {
-        [self.data(app), self.program(app)].iter().find_map(|folder| {
+        [self.data(app), self.program(app), self.shared.clone()].iter().find_map(|folder| {
             let folder = folder.canonicalize().ok()?;
             let file = folder.join(name).canonicalize().ok()?;
             (file.starts_with(&folder) && file.is_file()).then_some(file)

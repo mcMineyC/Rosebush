@@ -3,6 +3,7 @@ use super::Event;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use rodio::buffer::SamplesBuffer;
+use rodio::decoder::{DecoderBuilder, DecoderError};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 use std::io::Cursor;
 use std::num::NonZero;
@@ -255,7 +256,14 @@ impl Speaker {
     }
 
     /// Returns how long it is, if it says so.
-    pub fn play_music(&self, data: Vec<u8>) -> Result<Option<Duration>, String> {
+    pub fn play_music(&self, data: Vec<u8>, repeat: bool) -> Result<Option<Duration>, String> {
+        if repeat {
+            let music = prepare(data).build_looped().map_err(cannot_play)?;
+            self.music.stop();
+            self.music.append(music);
+            self.music.play();
+            return Ok(None);
+        }
         let music = decode(data)?;
         let length = music.total_duration();
         self.music.stop();
@@ -270,8 +278,16 @@ impl Speaker {
 }
 
 fn decode(data: Vec<u8>) -> Result<Decoder<Cursor<Vec<u8>>>, String> {
+    prepare(data).build().map_err(cannot_play)
+}
+
+fn prepare(data: Vec<u8>) -> DecoderBuilder<Cursor<Vec<u8>>> {
     let length = data.len() as u64;
-    Decoder::builder().with_data(Cursor::new(data)).with_byte_len(length).build().map_err(|error| format!("Could not play this sound: {error}"))
+    Decoder::builder().with_data(Cursor::new(data)).with_byte_len(length)
+}
+
+fn cannot_play(error: DecoderError) -> String {
+    format!("Could not play this sound: {error}")
 }
 
 /// Whether this file can be the notification sound.
@@ -352,6 +368,9 @@ mod tests {
             assert!(decode(sound.to_vec()).unwrap().count() > 1000);
             assert_eq!(check_sound(sound.to_vec()), Ok(()));
         }
+        let once = decode(super::super::TAP_SOUND.to_vec()).unwrap().count();
+        let repeated = prepare(super::super::TAP_SOUND.to_vec()).build_looped().unwrap();
+        assert_eq!(repeated.take(3 * once).count(), 3 * once, "it begins again");
         assert!(check_sound(b"<html>".to_vec()).is_err() && check_sound(Vec::new()).is_err());
         let loudest = built_in_chime().fold(0f32, |loudest, sample| loudest.max(sample.abs()));
         assert!((0.3..0.95).contains(&loudest), "{loudest}");

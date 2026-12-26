@@ -12,8 +12,14 @@ everything is in `README.md`; this file holds only what is not there.
   programs, and `dist/rosebud` does not exist. Build both before running `scripts/deploy.sh`.
 - Everything is merged into `main`, which is on GitHub as the private repository `mcMineyC/Rosebush`.
 
+## Commit your changes
+
+Agents commit their own work without being asked, as soon as a piece of it is finished and its tests pass. Do not leave it
+uncommitted at the end of a turn. Pushing still needs a request.
+
 Sessions share one working folder. Look at `git status` and `git diff` before staging, and stage files by
-name. Commit `f126bf0` holds two features because this was missed once.
+name. Commit only what is yours: if a file also has changes of another session, stage your parts alone. Do not switch branches here,
+because that changes the files under everyone else. Commit `f126bf0` holds two features because this was missed once.
 
 Apps that people drop in are described in `docs/apps.md`.
 `e2e_check` failed three times in a row on December 24 because the on-screen keyboard did not appear, then passed twice with
@@ -22,6 +28,7 @@ the same program. The cause is not known; perhaps its window did not have the fo
 ## Left to do
 
 - Try `transcribe` of an app with real speech.
+- Try moving the data folder on the Pi, to a USB disk, and starting without that disk.
 - Try apps on the Pi: GPIO and USB, and how long the Slint views of apps take to compile.
 
 - Build for the Pi and try it there: speed, touch, sound devices, wake word.
@@ -35,6 +42,8 @@ the same program. The cause is not known; perhaps its window did not have the fo
 - The app acts on the real home. The automated checks use only a stand-in Home Assistant, with their own
   settings and ports. Keep it that way.
 - `settings.json` and `daemon.json` in `~/.local/share/rosebush` hold the access token and keys. Never print or commit them.
+  They can be in another folder, which `location` in that one names. The sockets always stay in `home_directory()`.
+- Moving the data ends with `exec` in `Service::move_data`. Whatever writes into the data folder has to stop before that.
 - The wake word is "Hey Jarvis". Listening starts at once, without a sound; `begin()` in `daemon/src/voice/mod.rs`.
 - Full-screen calendar: `src/planner.rs` decides what goes where, `ui/planner.slint` draws it. How many
   events fit into a day of the month is set in both (`room` and `EventChips`), so change them together.

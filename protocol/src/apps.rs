@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub const API: u32 = 1;
 /// The name of an app's own screen among its views. Widgets go by their ids.
 pub const MAIN_VIEW: &str = "main";
+/// What an app shows in Settings. It comes from its programs only.
+pub const SETTINGS_VIEW: &str = "settings";
 /// A view with more parts than this is refused.
 pub const MAX_NODES: usize = 600;
 const MAX_DEPTH: usize = 24;
@@ -19,9 +21,14 @@ pub fn drop_folder(data: &Path) -> PathBuf {
     data.join("apps/drop")
 }
 
+/// Files that all apps share.
+pub fn shared_folder(data: &Path) -> PathBuf {
+    data.join("files")
+}
+
 /// Where the apps connect. It lies in the same private folder as the display's socket.
-pub fn socket_path(data: &Path) -> PathBuf {
-    data.join("run/apps.sock")
+pub fn socket_path(home: &Path) -> PathBuf {
+    home.join("run/apps.sock")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -148,7 +155,7 @@ impl Manifest {
         if self.daemons.is_empty() {
             return Err("\"daemons\" needs at least one program".into());
         }
-        if let Some(widget) = self.widgets.iter().find(|widget| !is_id(&widget.id) || widget.id == MAIN_VIEW) {
+        if let Some(widget) = self.widgets.iter().find(|widget| !is_id(&widget.id) || [MAIN_VIEW, SETTINGS_VIEW].contains(&widget.id.as_str())) {
             return Err(format!("\"{}\" cannot be the id of a widget", widget.id));
         }
         for (name, view) in &self.views {
@@ -309,15 +316,15 @@ pub enum EntityKind {
 pub enum AppRequest {
     /// The first line, with what is in `ROSEBUSH_TOKEN`.
     Hello { token: String },
-    /// Shows this in the app's screen or in one of its widgets. Takes the place of what was there.
+    /// Shows this in the app's screen, in one of its widgets or in Settings. Takes the place of what was there.
     Show { #[serde(default = "main_view")] view: String, root: Node },
     /// Sets properties of an exported global in the app's Slint files, for all of its views.
     SetProperties { global: String, values: serde_json::Map<String, Value> },
     /// Answered with the states, now and at every change. A name can end in "*".
     WatchStates { entities: Vec<String> },
     CallService { domain: String, service: String, #[serde(default)] data: Value },
-    /// Plays a file of the app's or an address.
-    Play { source: String, #[serde(default)] title: String, #[serde(default)] artist: String, #[serde(default)] album: String, #[serde(default)] cover: String },
+    /// Plays a file of the app's, a shared one or an address. With `repeat`, over and over until something stops it.
+    Play { source: String, #[serde(default)] repeat: bool, #[serde(default)] title: String, #[serde(default)] artist: String, #[serde(default)] album: String, #[serde(default)] cover: String },
     /// Pauses, resumes or stops what `Play` started.
     ControlPlayback { command: PlaybackCommand },
     /// For an app that makes its sound elsewhere, but is what plays now. Without `track`, it no longer is.
@@ -332,7 +339,10 @@ pub enum AppRequest {
     Notify { #[serde(default)] title: String, message: String, #[serde(default)] tag: String },
     ClearNotification { tag: String },
     /// Asks something. Answered with the button, and the text if there is a field.
-    Dialog { title: String, #[serde(default)] text: String, #[serde(default)] buttons: Vec<String>, field: Option<Field> },
+    /// With `time`, it asks for a time, on the face of a clock, and the text is like "07:05".
+    /// With `file`, it asks for a file on this computer, and the text is its whole path.
+    /// With `alert`, it fills the screen, comes before all other questions, and only its buttons close it.
+    Dialog { title: String, #[serde(default)] text: String, #[serde(default)] buttons: Vec<String>, field: Option<Field>, time: Option<DayTime>, file: Option<FileFilter>, #[serde(default)] alert: bool },
     /// All entities at once. Those of an earlier list that are missing disappear from Home Assistant.
     SetEntities { entities: Vec<Entity> },
     SetState { entity: String, state: Value },
@@ -350,6 +360,21 @@ pub struct Field {
     pub password: bool,
 }
 
+/// Which files someone can choose.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileFilter {
+    /// What their names end in, such as "mp3". Empty for all files.
+    pub extensions: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DayTime {
+    /// From 0 to 23.
+    pub hour: u8,
+    pub minute: u8,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Track {
@@ -363,12 +388,20 @@ pub struct Track {
     pub length: f64,
 }
 
+/// How the person wants to read times and calendars, as chosen in Settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", default)]
+pub struct Format {
+    pub use_24_hour: bool,
+    pub week_starts_on_monday: bool,
+}
+
 /// What an app receives.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum AppEvent {
     /// The answer to `Hello`.
-    Welcome { api: u32, permissions: Vec<Permission>, volumes: Volumes },
+    Welcome { api: u32, permissions: Vec<Permission>, volumes: Volumes, #[serde(default)] format: Format },
     /// Someone opened the app or looks at a widget. The size is in the units of a node's `width`.
     Opened { view: String, width: f32, height: f32 },
     Closed { view: String },
@@ -381,6 +414,8 @@ pub enum AppEvent {
     /// Someone used the buttons of the player, for an app that shows a `Track`.
     PlaybackCommand { command: PlaybackCommand },
     Volumes(Volumes),
+    /// Someone changed it in Settings. Show again whatever has a time in it.
+    Format(Format),
     /// Home Assistant changed one of the app's entities. Confirm with `SetState`.
     EntityCommand { entity: String, value: Value },
     /// The request with this "ref" is done.
@@ -454,6 +489,12 @@ pub struct DialogRequest {
     pub text: String,
     pub buttons: Vec<String>,
     pub field: Option<Field>,
+    #[serde(default)]
+    pub time: Option<DayTime>,
+    #[serde(default)]
+    pub file: Option<FileFilter>,
+    #[serde(default)]
+    pub alert: bool,
 }
 
 #[cfg(test)]
@@ -477,7 +518,7 @@ mod tests {
 
     #[test]
     fn bad_manifests_are_refused() {
-        for (field, value) in [("id", json!("../../etc")), ("id", json!("a..b")), ("id", json!(".hidden")), ("id", json!("Upper")), ("name", json!(" ")), ("api", json!(2)), ("daemons", json!([])), ("widgets", json!([{"id": "main"}])), ("views", json!({"other": {"file": "a.slint", "component": "App"}})), ("views", json!({"main": {"file": "a.slint", "component": "A } from"}}))] {
+        for (field, value) in [("id", json!("../../etc")), ("id", json!("a..b")), ("id", json!(".hidden")), ("id", json!("Upper")), ("name", json!(" ")), ("api", json!(2)), ("daemons", json!([])), ("widgets", json!([{"id": "main"}])), ("widgets", json!([{"id": "settings"}])), ("views", json!({"other": {"file": "a.slint", "component": "App"}})), ("views", json!({"main": {"file": "a.slint", "component": "A } from"}}))] {
             let mut changed = manifest();
             changed[field] = value.clone();
             assert!(serde_json::from_value::<Manifest>(changed).unwrap().check().is_err(), "{field}: {value}");

@@ -4,6 +4,7 @@
 mod apps;
 mod logging;
 mod artwork;
+mod relocate;
 mod remote;
 mod sendspin;
 mod service;
@@ -24,7 +25,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         libc::pthread_sigmask(libc::SIG_BLOCK, &signals, std::ptr::null_mut());
         signals
     };
-    let service = Service::start(&rosebush_protocol::data_directory())?;
+    let service = Service::start_in(&rosebush_protocol::find_data_directory()?, &rosebush_protocol::home_directory())?;
     let mut signal = 0;
     // SAFETY: as above.
     unsafe { libc::sigwait(&signals, &mut signal) };

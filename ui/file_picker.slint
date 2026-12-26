@@ -1,0 +1,75 @@
+import { MaterialPalette, IconButton, TextButton, FilledButton, StateLayerArea, ScrollView } from "@material";
+import { Label, Glyph } from "tiles.slint";
+import { Apps } from "state.slint";
+import { AppIcons } from "icons.slint";
+import { Theme } from "theme.slint";
+
+// Asks for a file on this computer, or for a folder.
+export component FilePicker inherits Rectangle {
+    background: MaterialPalette.background_modal;
+    TouchArea { }
+
+    dialog := Rectangle {
+        width: 760px; height: 552px;
+        border-radius: Theme.corner-xl;
+        background: MaterialPalette.surface_container_high;
+        accessible-role: groupbox;
+        accessible-label: Apps.dialog.title;
+
+        if Apps.dialog.app != "": Label { x: 24px; y: 16px; width: 700px; text: Apps.dialog.app; size: 14px; color: MaterialPalette.primary; }
+        Label { x: 24px; y: Apps.dialog.app != "" ? 34px : 24px; width: 700px; text: Apps.dialog.title; size: 24px; weight: Theme.medium; }
+
+        // Where most files are.
+        for place[i] in Apps.places: Rectangle {
+            property <bool> here: place.path == Apps.folder;
+            x: 24px + i * 180px; y: 74px; width: 172px; height: 48px;
+            border-radius: 24px;
+            background: self.here ? MaterialPalette.secondary_container : MaterialPalette.surface_container_highest;
+            accessible-role: button;
+            accessible-label: place.name;
+            accessible-action-default => { Apps.browse(place.path); }
+            StateLayerArea { width: 100%; height: 100%; border_radius: parent.border-radius; color: MaterialPalette.on_surface; clicked => { Apps.browse(place.path); } }
+            Label { x: 8px; width: parent.width - 16px; horizontal-alignment: center; text: place.name; color: parent.here ? MaterialPalette.on_secondary_container : MaterialPalette.on_surface; }
+        }
+
+        if Apps.parent-folder != "": IconButton { x: 16px; y: 128px; width: 48px; height: 48px; icon: AppIcons.chevron-left; accessible-label: "Up"; clicked => { Apps.browse(Apps.parent-folder); } }
+        Label { x: 68px; y: 142px; width: 668px; text: Apps.folder-name; color: MaterialPalette.on_surface_variant; }
+
+        Rectangle {
+            x: 16px; y: 180px; width: 728px; height: 300px;
+            border-radius: 16px;
+            clip: true;
+            background: MaterialPalette.surface_container;
+            property <string> folder: Apps.folder;
+            changed folder => { list.content-y = 0; }
+            list := ScrollView {
+                width: 100%; height: 100%;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always_off;
+                content-width: self.visible-width;
+                content-height: max(self.visible-height, Apps.files.length * 56px);
+                for file[i] in Apps.files: Rectangle {
+                    function choose() {
+                        if file.is-folder { Apps.browse(file.path); } else { Apps.answer(Apps.dialog.buttons[0], file.path); }
+                    }
+                    x: 0; y: i * 56px; width: 728px; height: 56px;
+                    accessible-role: button;
+                    accessible-label: file.name;
+                    accessible-action-default => { self.choose(); }
+                    StateLayerArea { width: 100%; height: 100%; color: MaterialPalette.on_surface; clicked => { parent.choose(); } }
+                    Glyph { x: 16px; width: 24px; glyph: file.is-folder ? "\u{f024b}" : "\u{f0214}"; font: "Material Design Icons"; color: file.is-folder ? MaterialPalette.primary : MaterialPalette.on_surface_variant; }
+                    Label { x: 56px; width: 520px; text: file.name; }
+                    Label { x: 592px; width: 112px; horizontal-alignment: right; text: file.detail; size: 14px; color: MaterialPalette.on_surface_variant; }
+                }
+            }
+            if Apps.files-note != "" && Apps.files.length == 0: Label { x: 24px; width: parent.width - 48px; horizontal-alignment: center; wrap: word-wrap; text: Apps.files-note; color: MaterialPalette.on_surface_variant; }
+        }
+
+        if Apps.files-note != "" && Apps.files.length > 0: Label { x: 24px; y: 508px; width: 400px; text: Apps.files-note; size: 14px; color: MaterialPalette.on_surface_variant; }
+        HorizontalLayout {
+            x: 24px; y: 492px; width: 712px; height: 48px;
+            spacing: 8px; alignment: end;
+            TextButton { text: "Cancel"; clicked => { Apps.answer("", ""); } }
+            if Apps.dialog.asks-folder: FilledButton { text: Apps.dialog.buttons[0]; clicked => { Apps.answer(Apps.dialog.buttons[0], Apps.folder); } }
+        }
+    }
+}

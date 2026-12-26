@@ -1,6 +1,7 @@
 //! Connects the window to the settings, the notifications and Home Assistant.
 use crate::apps::Apps;
 use crate::daemon::{Daemon, Message};
+use crate::files;
 use crate::embed::Look;
 use crate::home_assistant::Client;
 use crate::icons::Icon;
@@ -354,13 +355,22 @@ impl App {
         ui.global::<Home>().set_screen_brightness(settings.device_brightness.clamp(5., 100.));
         ui.global::<Alerts>().set_do_not_disturb(settings.do_not_disturb);
         self.show_theme(ui, &settings);
+        self.show_folders(ui);
         self.show_service(ui);
         self.show_notifications(ui);
     }
 
+    fn show_folders(&self, ui: &MainWindow) {
+        let (setup, data) = (ui.global::<Setup>(), rosebush_protocol::data_directory());
+        setup.set_data_folder(files::short(&data).into());
+        setup.set_shared_folder(files::short(&rosebush_protocol::apps::shared_folder(&data)).into());
+        setup.set_data_is_usual(data == rosebush_protocol::home_directory());
+        setup.set_data_can_move(!cfg!(target_os = "android"));
+    }
+
     fn show_theme(&self, ui: &MainWindow, settings: &Settings) {
         let schemes = theme::schemes_from_seed(&settings.theme_seed).unwrap_or_else(|| self.built_in_schemes.clone());
-        self.apps.set_look(Look { schemes: theme::to_value(&schemes), dark: settings.dark_mode });
+        self.apps.set_look(Look { schemes: theme::to_value(&schemes), dark: settings.dark_mode, use_24_hour: settings.use_24_hour_mode, week_starts_on_monday: settings.week_starts_on_monday });
         ui.global::<MaterialPalette>().set_schemes(schemes);
     }
 
@@ -477,6 +487,17 @@ impl App {
                 Message::Event(Event::AppDialogClosed { app, dialog }) => self.apps.close_dialog(&app, dialog),
                 Message::Event(Event::AppNotification { message, tag, .. }) if message.is_empty() => self.change_notifications(ui, |store| store.clear_tag(&tag)),
                 Message::Event(Event::AppNotification { title, message, tag }) => self.receive(ui, Notification { tag, ..Notification::new(&title, &message, "app") }),
+                Message::Event(Event::DataMoved { problem }) => {
+                    ui.global::<Setup>().set_data_note(if problem.is_empty() { "Everything has moved.".into() } else { problem.as_str().into() });
+                    if problem.is_empty() {
+                        // What changed here while it moved.
+                        self.save();
+                        self.save_notifications();
+                        self.show_folders(ui);
+                    } else {
+                        self.banner("The data did not move", &problem);
+                    }
+                }
                 Message::Event(Event::Log { time, level, text }) => logging::add(time, &level, &text),
             }
         }

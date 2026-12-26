@@ -1,7 +1,7 @@
 //! The connection to `rosebush`, which runs the sound and the voice.
 //! It comes back by itself when the service restarts.
 use crate::{Backend, MainWindow};
-use rosebush_protocol::{Event, Request, data_directory, from_line, socket_path, to_line};
+use rosebush_protocol::{Event, Request, from_line, home_directory, socket_path, to_line};
 use slint::ComponentHandle;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
@@ -53,7 +53,7 @@ impl Daemon {
             let _ = window.upgrade_in_event_loop(|ui| ui.global::<Backend>().invoke_daemon_spoke());
         };
         thread::spawn(move || {
-            let path = socket_path(&data_directory());
+            let path = socket_path(&home_directory());
             let mut missing = false;
             loop {
                 let connected = UnixStream::connect(&path).and_then(|stream| {

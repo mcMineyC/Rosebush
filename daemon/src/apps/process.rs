@@ -18,6 +18,8 @@ const MAX_LOG_LINE: u64 = 2000;
 pub struct Surroundings<'a> {
     pub program: &'a Path,
     pub data: &'a Path,
+    /// Files that all apps share.
+    pub shared: &'a Path,
     pub socket: &'a Path,
     pub token: &'a str,
 }
@@ -97,6 +99,7 @@ impl Process {
             .env("HOME", surroundings.data)
             .env("ROSEBUSH_APP", &manifest.id)
             .env("ROSEBUSH_DATA", surroundings.data)
+            .env("ROSEBUSH_FILES", surroundings.shared)
             .env("ROSEBUSH_SOCKET", surroundings.socket)
             .env("ROSEBUSH_TOKEN", surroundings.token)
             .env("PYTHONUNBUFFERED", "1")

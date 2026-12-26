@@ -129,6 +129,8 @@ pub struct AppSound {
     pub number: u64,
     pub title: String,
     pub data: Vec<u8>,
+    /// Over and over until something stops it.
+    pub repeat: bool,
 }
 
 /// An app's entity, as Home Assistant sees it.
@@ -501,7 +503,7 @@ impl Engine {
                 }
             }
             Event::MusicDownloaded(playback, sound) if playback == self.music_playback => {
-                match sound.and_then(|sound| self.speaker()?.play_music(sound)) {
+                match sound.and_then(|sound| self.speaker()?.play_music(sound, false)) {
                     Ok(_) => {
                         self.end_app_sound();
                         self.media_playing = true;
@@ -1138,7 +1140,7 @@ impl Engine {
         self.end_app_sound();
         // Whatever is still downloading comes too late.
         self.music_playback += 1;
-        match self.speaker().and_then(|speaker| speaker.play_music(sound.data)) {
+        match self.speaker().and_then(|speaker| speaker.play_music(sound.data, sound.repeat)) {
             Ok(length) => {
                 self.app_sound = Some(sound.number);
                 self.media_title = sound.title;

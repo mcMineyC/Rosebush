@@ -120,7 +120,8 @@ component Part inherits Rectangle {
             enabled: root.node.enabled;
             accessible-label: root.node.text;
             init => { self.checked = root.on; }
-            checked_state_changed(checked) => { Apps.switched(root.app, root.view, root.node.id, checked); }
+            // It also says so when the program changed it, or when this part has become another one. Only people disagree with the app.
+            checked_state_changed(checked) => { if root.node.kind == "switch" && checked != root.node.on { Apps.switched(root.app, root.view, root.node.id, checked); } }
         }
     }
     if root.node.kind == "slider": Rectangle {

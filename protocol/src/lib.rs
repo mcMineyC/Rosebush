@@ -10,7 +10,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Goes up when old and new programs no longer understand each other.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// From the display to the service.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,6 +37,9 @@ pub enum Request {
     /// For whatever plays in the Sendspin group of this display.
     Playback { command: PlaybackCommand },
     App { app: String, command: AppCommand },
+    /// Moves all data into a folder "Rosebush" in this one, or back to the usual place if it is empty.
+    /// Answered with `Event::DataMoved`. Then the service starts anew.
+    MoveData { folder: String },
 }
 
 /// From the service to the display. A new connection first gets `Settings`, `Voice`, `Playback`, `Cover` and recent `Log` lines,
@@ -68,6 +71,8 @@ pub enum Event {
     AppDialogClosed { app: String, dialog: u64 },
     /// Without a message, takes back the one with this tag.
     AppNotification { title: String, message: String, tag: String },
+    /// Without a problem, `data_directory` is another one now.
+    DataMoved { problem: String },
     /// `time` is in seconds since 1970.
     Log { time: i64, level: String, text: String },
 }
@@ -275,8 +280,38 @@ pub fn from_line<T: DeserializeOwned>(line: &str) -> Result<T> {
     serde_json::from_str(line).and_then(serde_json::from_value).map_err(|error| Error::new(ErrorKind::InvalidData, error))
 }
 
-/// Where both programs keep their files.
+/// Where both programs keep their files: the folder that someone chose in Settings, or the usual one.
 pub fn data_directory() -> PathBuf {
+    let home = home_directory();
+    chosen_directory(&home).unwrap_or(home)
+}
+
+/// As `data_directory`, but fails if someone chose a folder that is not there, perhaps because its disk is missing.
+/// Going on would start with empty settings and a new identity.
+pub fn find_data_directory() -> Result<PathBuf> {
+    let home = home_directory();
+    match chosen_directory(&home) {
+        // An empty folder can be what is left where a disk belongs.
+        Some(chosen) if !chosen.join("daemon.json").is_file() => {
+            Err(Error::new(ErrorKind::NotFound, format!("Rosebush's data should be in {}, but it is not there. Connect its disk, or delete {} to start anew", chosen.display(), location_file(&home).display())))
+        }
+        Some(chosen) => Ok(chosen),
+        None => Ok(home),
+    }
+}
+
+/// Says in `home_directory` where the data is, if it is elsewhere.
+pub fn location_file(home: &Path) -> PathBuf {
+    home.join("location")
+}
+
+fn chosen_directory(home: &Path) -> Option<PathBuf> {
+    let written = fs::read_to_string(location_file(home)).ok()?;
+    Some(PathBuf::from(written.trim_end_matches('\n'))).filter(|folder| folder.is_absolute())
+}
+
+/// The usual folder. The sockets are always here, because not every disk can hold them.
+pub fn home_directory() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
@@ -285,8 +320,8 @@ pub fn data_directory() -> PathBuf {
 }
 
 /// The socket has a folder of its own that only its owner may enter.
-pub fn socket_path(data: &Path) -> PathBuf {
-    data.join("run/rosebush.sock")
+pub fn socket_path(home: &Path) -> PathBuf {
+    home.join("run/rosebush.sock")
 }
 
 /// Replaces a file in one step. Only its owner can read it.
@@ -315,6 +350,18 @@ pub fn describe(error: reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_data_can_be_elsewhere() {
+        let home = std::env::temp_dir().join(format!("rosebush-location-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        assert_eq!(chosen_directory(&home), None);
+        for (written, read) in [("/media/My disk/Rosebush\n", Some("/media/My disk/Rosebush")), ("relative", None), ("", None)] {
+            fs::write(location_file(&home), written).unwrap();
+            assert_eq!(chosen_directory(&home), read.map(PathBuf::from), "{written}");
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn covers_survive() {

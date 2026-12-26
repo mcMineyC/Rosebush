@@ -4,6 +4,7 @@ pub mod clock;
 pub mod companion;
 pub mod daemon;
 mod embed;
+mod files;
 pub mod home_assistant;
 pub mod icons;
 mod layout;

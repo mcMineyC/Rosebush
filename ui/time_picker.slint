@@ -1,0 +1,227 @@
+// Asks for a time as Android does on a wide screen, with Material's measurements: the hour first, then the minutes,
+// on the face of a clock or with the keyboard.
+import { MaterialPalette, StateLayerArea, IconButton, TextButton } from "@material";
+import { Label } from "tiles.slint";
+import { AppIcons } from "icons.slint";
+import { Apps, Setup, Keyboard } from "state.slint";
+import { Theme } from "theme.slint";
+
+component TimeBox inherits Rectangle {
+    in property <string> text;
+    in property <string> name;
+    in property <bool> selected;
+    in property <bool> typing;
+    in property <int> maximum;
+    callback clicked;
+    callback typed(value: int);
+    callback next;
+    public function start-typing() { input.focus(); input.select-all(); }
+    // While someone types, only they change the text.
+    changed typing => {
+        input.text = root.text;
+        // The first digit takes the place of what is there.
+        if root.typing && root.selected { input.select-all(); }
+    }
+
+    width: 96px; height: 80px;
+    border-radius: 8px;
+    border-width: root.typing && input.has-focus ? 2px : 0px;
+    border-color: MaterialPalette.primary;
+    background: root.selected ? MaterialPalette.primary_container : MaterialPalette.surface_container_highest;
+    accessible-role: button;
+    accessible-label: root.name + ", " + root.text;
+    accessible-action-default => { root.clicked(); }
+    if !root.typing: StateLayerArea { width: 100%; height: 100%; border_radius: root.border-radius; color: number.color; clicked => { root.clicked(); } }
+    number := Label { visible: !root.typing; width: 100%; horizontal-alignment: center; text: root.text; size: 56px; color: root.selected ? MaterialPalette.on_primary_container : MaterialPalette.on_surface; }
+    if root.typing: TouchArea { clicked => { root.clicked(); } }
+    input := TextInput {
+        visible: root.typing;
+        width: 100%; height: 68px;
+        single-line: true;
+        input-type: InputType.number;
+        font-size: 56px;
+        horizontal-alignment: center; vertical-alignment: center;
+        color: number.color;
+        edited => {
+            // A third digit starts anew.
+            if self.text.character-count > 2 { self.text = ""; }
+            if self.text.is-float() && self.text.to-float() <= root.maximum {
+                root.typed(self.text.to-float());
+            } else if self.text != "" {
+                self.text = root.text;
+                self.set-selection-offsets(10, 10);
+            }
+        }
+        accepted => { root.next(); }
+    }
+}
+
+component Period inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+    background: root.selected ? MaterialPalette.tertiary_container : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checked: root.selected;
+    accessible-action-default => { root.clicked(); }
+    StateLayerArea { width: 100%; height: 100%; color: label.color; clicked => { root.clicked(); } }
+    label := Label { width: 100%; horizontal-alignment: center; text: root.text; weight: Theme.medium; color: root.selected ? MaterialPalette.on_tertiary_container : MaterialPalette.on_surface_variant; }
+}
+
+component Dial inherits Rectangle {
+    in property <bool> minutes;
+    in property <bool> whole-day;
+    in property <int> hour;
+    in property <int> minute;
+    callback chosen(value: int);
+    callback released;
+
+    property <length> radius: self.width / 2;
+    // With 24 hours, those from noon on have a ring of their own further inside.
+    property <bool> inside: !root.minutes && root.whole-day && root.hour >= 12;
+    property <length> outer: root.radius - 26px;
+    property <length> inner: root.radius - 62px;
+    property <length> reach: root.inside ? root.inner : root.outer;
+    property <angle> hand: root.minutes ? root.minute * 6deg : mod(root.hour, 12) * 30deg;
+    property <length> hand-x: root.radius + root.reach * sin(root.hand);
+    property <length> hand-y: root.radius - root.reach * cos(root.hand);
+
+    function aim(x: length, y: length) {
+        let right = (x - root.radius) / 1px;
+        let up = (root.radius - y) / 1px;
+        // Clockwise from the top.
+        let turn = mod(atan2(right, up) / 1deg + 360, 360);
+        if root.minutes {
+            root.chosen(mod(round(turn / 6), 60));
+        } else {
+            let hour = mod(round(turn / 30), 12);
+            let far = sqrt(right * right + up * up);
+            let after-noon = root.whole-day ? far < (root.outer + root.inner) / 2px : root.hour >= 12;
+            root.chosen(after-noon ? hour + 12 : hour);
+        }
+    }
+
+    height: self.width;
+    border-radius: root.radius;
+    background: MaterialPalette.surface_container_highest;
+    Path {
+        width: 100%; height: 100%; viewbox-width: root.width / 1px; viewbox-height: root.height / 1px;
+        stroke: MaterialPalette.primary; stroke-width: 2px;
+        MoveTo { x: root.radius / 1px; y: root.radius / 1px; }
+        LineTo { x: root.hand-x / 1px; y: root.hand-y / 1px; }
+    }
+    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: MaterialPalette.primary; }
+    Rectangle {
+        x: root.hand-x - self.width / 2; y: root.hand-y - self.height / 2; width: 48px; height: 48px;
+        border-radius: 24px;
+        background: MaterialPalette.primary;
+        if root.minutes && mod(root.minute, 5) != 0: Rectangle { width: 4px; height: 4px; border-radius: 2px; background: MaterialPalette.on_primary; }
+    }
+    for index in !root.minutes && root.whole-day ? 24 : 12: Label {
+        property <length> reach: index >= 12 ? root.inner : root.outer;
+        property <bool> selected: root.minutes ? root.minute == index * 5 : root.whole-day ? root.hour == index : mod(root.hour, 12) == index;
+        x: root.radius + self.reach * sin(index * 30deg) - self.width / 2;
+        y: root.radius - self.reach * cos(index * 30deg) - self.height / 2;
+        width: 48px; height: 48px;
+        horizontal-alignment: center; vertical-alignment: center;
+        text: root.minutes ? (index < 2 ? "0" : "") + index * 5 : index == 0 ? (root.whole-day ? "00" : "12") : index;
+        size: index >= 12 ? 14px : 16px;
+        color: self.selected ? MaterialPalette.on_primary : index >= 12 ? MaterialPalette.on_surface_variant : MaterialPalette.on_surface;
+    }
+    TouchArea {
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { root.aim(self.mouse-x, self.mouse-y); }
+            if event.button == PointerEventButton.left && event.kind == PointerEventKind.up { root.released(); }
+        }
+        moved => { root.aim(self.mouse-x, self.mouse-y); }
+    }
+}
+
+export component TimePicker inherits Rectangle {
+    property <int> hour;
+    property <int> minute;
+    property <bool> minutes;
+    property <bool> typing;
+    property <bool> whole-day: Setup.use-24-hour;
+    init => { root.hour = Apps.dialog.hour; root.minute = Apps.dialog.minute; }
+
+    pure function two-digits(value: int) -> string { (value < 10 ? "0" : "") + value }
+    function done() { Apps.answer(Apps.dialog.buttons[0], root.two-digits(root.hour) + ":" + root.two-digits(root.minute)); }
+
+    background: MaterialPalette.background_modal;
+    // As on Android, a tap beside the dialog closes it.
+    TouchArea { clicked => { Apps.answer("", ""); } }
+
+    dialog := Rectangle {
+        // The keyboard on the screen takes the lower half.
+        x: (root.width - self.width) / 2; y: root.typing && Keyboard.enabled ? 16px : (root.height - self.height) / 2;
+        width: !root.typing ? 572px : root.whole-day ? 280px : 328px;
+        height: root.typing ? 232px : 364px;
+        border-radius: Theme.corner-xl;
+        background: MaterialPalette.surface_container_high;
+        accessible-role: groupbox;
+        accessible-label: Apps.dialog.title;
+        property <length> top: root.typing ? 60px : root.whole-day ? 124px : 100px;
+        TouchArea { }
+
+        Label { x: 24px; y: 24px; width: parent.width - 48px; text: Apps.dialog.title; size: 14px; weight: Theme.medium; color: MaterialPalette.on_surface_variant; }
+        hour-box := TimeBox {
+            x: 24px; y: dialog.top;
+            name: "Hour";
+            text: root.whole-day ? root.two-digits(root.hour) : mod(root.hour, 12) == 0 ? "12" : mod(root.hour, 12);
+            selected: !root.minutes; typing: root.typing;
+            maximum: root.whole-day ? 23 : 12;
+            clicked => { root.minutes = false; if root.typing { self.start-typing(); } }
+            typed(value) => { root.hour = root.whole-day ? value : mod(value, 12) + (root.hour >= 12 ? 12 : 0); }
+            next => { root.minutes = true; minute-box.start-typing(); }
+        }
+        Label { x: 120px; y: dialog.top + 6px; width: 24px; horizontal-alignment: center; text: ":"; size: 56px; }
+        minute-box := TimeBox {
+            x: 144px; y: dialog.top;
+            name: "Minute";
+            text: root.two-digits(root.minute);
+            selected: root.minutes; typing: root.typing;
+            maximum: 59;
+            clicked => { root.minutes = true; if root.typing { self.start-typing(); } }
+            typed(value) => { root.minute = value; }
+            next => { root.done(); }
+        }
+        if root.typing: Label { x: 24px; y: dialog.top + 86px; text: "Hour"; size: 12px; color: MaterialPalette.on_surface_variant; }
+        if root.typing: Label { x: 144px; y: dialog.top + 86px; text: "Minute"; size: 12px; color: MaterialPalette.on_surface_variant; }
+        // Beside the numbers while someone types, and below them otherwise.
+        if !root.whole-day: Rectangle {
+            x: root.typing ? 252px : 24px; y: root.typing ? dialog.top : dialog.top + 92px;
+            width: root.typing ? 52px : 216px; height: root.typing ? 80px : 40px;
+            border-radius: 8px;
+            clip: true;
+            property <length> across: root.typing ? self.width : self.width / 2;
+            property <length> down: root.typing ? self.height / 2 : self.height;
+            Period { x: 0; y: 0; width: parent.across; height: parent.down; text: "AM"; selected: root.hour < 12; clicked => { root.hour = mod(root.hour, 12); } }
+            Period { x: parent.width - self.width; y: parent.height - self.height; width: parent.across; height: parent.down; text: "PM"; selected: root.hour >= 12; clicked => { root.hour = mod(root.hour, 12) + 12; } }
+            Rectangle { width: root.typing ? parent.width : 1px; height: root.typing ? 1px : parent.height; background: MaterialPalette.outline; }
+            Rectangle { width: 100%; height: 100%; border-radius: parent.border-radius; border-width: 1px; border-color: MaterialPalette.outline; }
+        }
+        if !root.typing: Dial {
+            x: 292px; y: 24px; width: 256px;
+            minutes: root.minutes; whole-day: root.whole-day; hour: root.hour; minute: root.minute;
+            chosen(value) => { if root.minutes { root.minute = value; } else { root.hour = value; } }
+            released => { root.minutes = true; }
+        }
+
+        IconButton {
+            x: 12px; y: dialog.height - 60px; width: 48px; height: 48px;
+            icon: root.typing ? AppIcons.schedule : AppIcons.keyboard;
+            accessible-label: root.typing ? "Use the clock" : "Use the keyboard";
+            clicked => {
+                root.typing = !root.typing;
+                root.minutes = false;
+                if root.typing { hour-box.start-typing(); } else { rest.focus(); }
+            }
+        }
+        // Takes the focus, and with it the keyboard, away from the numbers.
+        rest := FocusScope { width: 0; height: 0; }
+        TextButton { x: ok.x - self.width - 8px; y: ok.y; height: 48px; text: "Cancel"; clicked => { Apps.answer("", ""); } }
+        ok := TextButton { x: dialog.width - 24px - self.width; y: dialog.height - 60px; height: 48px; text: Apps.dialog.buttons[0]; clicked => { root.done(); } }
+    }
+}

@@ -1,0 +1,141 @@
+// The list of alarms. A card opens for its days and its label, and a tap on the time changes it.
+import { MaterialPalette, Label, Glyph, Theme } from "@rosebush";
+import { StateLayerArea, Switch } from "@material";
+
+export struct Day { id: int, letter: string, name: string, on: bool }
+export struct Alarm {
+    id: int,
+    // "7:00" and "AM", or "7:00" alone.
+    time: string, period: string,
+    label: string,
+    // When it rings, in words.
+    days: string,
+    on: bool,
+    week: [Day],
+}
+
+// The program sets the properties, and hears the callbacks as "input" events such as "State.open".
+export global State {
+    in property <[Alarm]> alarms;
+    // The card that is open, or 0.
+    in property <int> opened;
+    in property <bool> ready;
+    callback open(alarm: int);
+    callback add();
+    callback change-time(alarm: int);
+    callback change-label(alarm: int);
+    callback switch(alarm: int, on: bool);
+    callback toggle-day(alarm: int, day: int);
+    callback delete(alarm: int);
+}
+
+component Symbol inherits Glyph { width: 24px; font: "Material Design Icons"; }
+
+component Action inherits Rectangle {
+    in property <string> glyph;
+    in property <string> text;
+    in property <color> foreground: MaterialPalette.on_surface_variant;
+    callback clicked;
+    height: 48px;
+    border-radius: 24px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    StateLayerArea { width: 100%; height: 100%; border_radius: root.border-radius; color: root.foreground; clicked => { root.clicked(); } }
+    Symbol { x: 12px; glyph: root.glyph; color: root.foreground; }
+    Label { x: 48px; width: root.width - 60px; text: root.text; color: root.foreground; }
+}
+
+component AlarmCard inherits Rectangle {
+    in property <Alarm> alarm;
+    in property <bool> open;
+    property <color> strong: root.alarm.on ? MaterialPalette.on_surface : MaterialPalette.on_surface_variant.with-alpha(0.7);
+    // Without a label, a closed card needs no line for it.
+    property <length> top: root.open ? 60px : root.alarm.label != "" ? 44px : 16px;
+    height: root.top + 116px + (root.open ? 124px : 0px);
+    border-radius: Theme.corner-xl;
+    background: root.open ? MaterialPalette.surface_container_highest : MaterialPalette.surface_container_high;
+    clip: true;
+
+    accessible-role: button;
+    accessible-label: root.alarm.time + " " + root.alarm.period + ", " + root.alarm.days + ", " + root.alarm.label;
+    accessible-action-default => { State.open(root.alarm.id); }
+    StateLayerArea { width: 100%; height: 100%; border_radius: root.border-radius; color: MaterialPalette.on_surface; clicked => { State.open(root.alarm.id); } }
+
+    if !root.open && root.alarm.label != "": Label { x: 24px; y: 18px; width: root.width - 100px; text: root.alarm.label; color: root.strong; }
+    if root.open: Action { x: 12px; y: 8px; width: min(420px, root.width - 100px); glyph: "\u{f0316}"; text: root.alarm.label == "" ? "Add label" : root.alarm.label; clicked => { State.change-label(root.alarm.id); } }
+
+    Rectangle {
+        x: 16px; y: root.top; width: time.width + period.width + 24px; height: 68px;
+        border-radius: Theme.corner-large;
+        accessible-role: button;
+        accessible-label: "Change the time";
+        accessible-action-default => { State.change-time(root.alarm.id); }
+        StateLayerArea { width: 100%; height: 100%; border_radius: parent.border-radius; color: MaterialPalette.on_surface; clicked => { State.change-time(root.alarm.id); } }
+        time := Label { x: 8px; width: self.preferred-width; text: root.alarm.time; size: 56px; color: root.strong; }
+        period := Label { x: time.x + time.width + 8px; y: 31px; width: self.preferred-width; text: root.alarm.period; size: 24px; color: root.strong; }
+    }
+    Label { x: 24px; y: root.top + 74px; width: root.width - 140px; text: root.alarm.days; color: root.alarm.on ? MaterialPalette.primary : MaterialPalette.on_surface_variant; }
+
+    Rectangle {
+        x: root.width - 56px; y: 12px; width: 36px; height: 36px;
+        border-radius: 18px;
+        background: MaterialPalette.surface_container_low;
+        Symbol { glyph: root.open ? "\u{f0143}" : "\u{f0140}"; color: MaterialPalette.on_surface_variant; }
+    }
+    Switch {
+        x: root.width - 76px; y: root.top + 64px; width: 52px; height: 32px;
+        accessible-label: "On";
+        checked: root.alarm.on;
+        checked_state_changed(on) => { if on != root.alarm.on { State.switch(root.alarm.id, on); } }
+    }
+
+    if root.open: Rectangle {
+        x: 0; y: root.top + 112px; width: 100%; height: 124px;
+        for day[index] in root.alarm.week: Rectangle {
+            x: 24px + index * 56px; y: 4px; width: 48px; height: 48px;
+            border-radius: 24px;
+            background: day.on ? MaterialPalette.primary : transparent;
+            border-width: day.on ? 0px : 1px;
+            border-color: MaterialPalette.outline;
+            accessible-role: button;
+            accessible-label: day.name;
+            accessible-checked: day.on;
+            accessible-action-default => { State.toggle-day(root.alarm.id, day.id); }
+            StateLayerArea { width: 100%; height: 100%; border_radius: 24px; color: letter.color; clicked => { State.toggle-day(root.alarm.id, day.id); } }
+            letter := Label { text: day.letter; weight: Theme.medium; color: day.on ? MaterialPalette.on_primary : MaterialPalette.on_surface; }
+        }
+        Action { x: 12px; y: 64px; width: 130px; glyph: "\u{f09e7}"; text: "Delete"; clicked => { State.delete(root.alarm.id); } }
+    }
+}
+
+export component Alarms inherits Rectangle {
+    if State.ready && State.alarms.length == 0: VerticalLayout {
+        y: 0; height: root.height - 80px; alignment: center; spacing: 12px;
+        Rectangle { height: 72px; Glyph { width: 72px; glyph: "\u{f0020}"; font: "Material Design Icons"; color: MaterialPalette.outline; } }
+        Label { horizontal-alignment: center; text: "No alarms"; size: 20px; color: MaterialPalette.on_surface_variant; }
+    }
+    Flickable {
+        width: 100%; height: 100%;
+        content-width: self.width;
+        content-height: max(self.height, cards.preferred-height);
+        cards := VerticalLayout {
+            x: 0; y: 0; width: 100%;
+            // The last card can move out from under the button.
+            padding: 16px; padding-bottom: 112px; spacing: 8px;
+            alignment: start;
+            for alarm in State.alarms: AlarmCard { alarm: alarm; open: State.opened == alarm.id; }
+        }
+    }
+    Rectangle {
+        x: (root.width - self.width) / 2; y: root.height - 96px; width: 80px; height: 80px;
+        border-radius: 28px;
+        background: MaterialPalette.primary_container;
+        drop-shadow-blur: 8px; drop-shadow-offset-y: 3px; drop-shadow-color: #00000050;
+        accessible-role: button;
+        accessible-label: "Add an alarm";
+        accessible-action-default => { State.add(); }
+        StateLayerArea { width: 100%; height: 100%; border_radius: 28px; color: MaterialPalette.on_primary_container; clicked => { State.add(); } }
+        Symbol { width: 36px; glyph: "\u{f0415}"; color: MaterialPalette.on_primary_container; }
+    }
+}

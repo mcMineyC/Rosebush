@@ -2,13 +2,16 @@ import { Palette } from "std-widgets.slint";
 import { MaterialPalette, MaterialSchemes, MaterialWindowAdapter, TabBar, TonalIconButton, TonalButton } from "@material";
 import { Theme } from "theme.slint";
 import { AppIcons } from "icons.slint";
-import { Clock, Home, Agenda, Player, Alerts, Setup, Sounds, Backend, Keyboard, Voice, DashTile, DashGroup, DashHeading, DashBadge, Routine, CalendarDay, CalendarEvent, Planner, PlannerDay, PlannerBlock, NotificationRow, DashboardOption, Apps, AppNode, AppView, AppWidget, AppEntry, AppDialog } from "state.slint";
+import { Clock, Home, Agenda, Player, Alerts, Setup, Sounds, Backend, Keyboard, Voice, DashTile, DashGroup, DashHeading, DashBadge, Routine, CalendarDay, CalendarEvent, Planner, PlannerDay, PlannerBlock, NotificationRow, DashboardOption, Apps, AppNode, AppView, AppWidget, AppEntry, AppDialog, FileRow, FilePlace } from "state.slint";
 import { ForYouPage } from "pages/for_you.slint";
 import { TodayPage } from "pages/today.slint";
 import { MediaPage } from "pages/media.slint";
 import { HomeControlPage } from "pages/home_control.slint";
 import { AppsPage } from "pages/apps.slint";
 import { AppDialogPanel } from "app_view.slint";
+import { TimePicker } from "time_picker.slint";
+import { FilePicker } from "file_picker.slint";
+import { AlertScreen } from "alert.slint";
 import { PlannerScreen } from "planner.slint";
 import { LightControls } from "light_controls.slint";
 import { NotificationPanel, Banner } from "notifications.slint";
@@ -21,7 +24,7 @@ import "../assets/icons/MaterialDesignIcons.ttf";
 import "../assets/icons/MaterialSymbolsOutlined.ttf";
 import "../assets/icons/MaterialSymbolsFilled.ttf";
 
-export { Clock, Home, Agenda, Player, Alerts, Setup, Sounds, Backend, Keyboard, Voice, DashTile, DashGroup, DashHeading, DashBadge, Routine, CalendarDay, CalendarEvent, Planner, PlannerDay, PlannerBlock, NotificationRow, DashboardOption, Apps, AppNode, AppView, AppWidget, AppEntry, AppDialog, Theme, MaterialPalette, MaterialSchemes, MaterialWindowAdapter }
+export { Clock, Home, Agenda, Player, Alerts, Setup, Sounds, Backend, Keyboard, Voice, DashTile, DashGroup, DashHeading, DashBadge, Routine, CalendarDay, CalendarEvent, Planner, PlannerDay, PlannerBlock, NotificationRow, DashboardOption, Apps, AppNode, AppView, AppWidget, AppEntry, AppDialog, FileRow, FilePlace, Theme, MaterialPalette, MaterialSchemes, MaterialWindowAdapter }
 
 export component MainWindow inherits Window {
     in-out property <int> page: 0;
@@ -47,6 +50,10 @@ export component MainWindow inherits Window {
     changed apps-page => { Apps.on-page = root.apps-page; Apps.moved(); }
     property <bool> home-page: root.page == 0;
     changed home-page => { Apps.on-home = root.home-page; Apps.moved(); }
+    property <bool> app-settings: Setup.open && Setup.section == 8;
+    changed app-settings => { Apps.on-settings = root.app-settings; Apps.moved(); }
+
+    property <bool> asks-path: Apps.dialog.asks-file || Apps.dialog.asks-folder;
 
     // Seconds since the last touch or key, counted while anything but the first page is open.
     in-out property <int> idle-seconds;
@@ -124,7 +131,10 @@ export component MainWindow inherits Window {
                 if Home.show-light-controls: LightControls { x: -screen.x; y: -screen.y; width: root.width; height: root.height; }
                 if Setup.open: SettingsPanel { width: 100%; height: 100%; }
                 if Alerts.panel-open: NotificationPanel { x: -screen.x; y: -screen.y; width: root.width; height: root.height; }
-                if Apps.dialog.open: AppDialogPanel { x: -screen.x; y: -screen.y; width: root.width; height: root.height; }
+                if Apps.dialog.open && !Apps.dialog.has-time && !Apps.dialog.alert && !root.asks-path: AppDialogPanel { x: -screen.x; y: -screen.y; width: root.width; height: root.height; }
+                if Apps.dialog.open && Apps.dialog.has-time: TimePicker { x: -screen.x; y: -screen.y; width: root.width; height: root.height; }
+                if Apps.dialog.open && root.asks-path: FilePicker { x: -screen.x; y: -screen.y; width: root.width; height: root.height; }
+                if Apps.dialog.open && Apps.dialog.alert: AlertScreen { x: -screen.x; y: -screen.y; width: root.width; height: root.height; }
                 if Voice.phase == "" && Voice.note != "" && !Setup.open: VoiceNote { x: 212px; y: 432px; width: 600px; height: 88px; }
                 if Voice.phase != "": VoiceScreen { width: 100%; height: 100%; }
                 if Alerts.banner-title != "": Banner { x: (parent.width - self.width) / 2; y: 12px; }
@@ -133,8 +143,8 @@ export component MainWindow inherits Window {
                     // Takes the focus away from the field.
                     hide => { rest.focus(); }
                 }
-                // HDMI screens have no brightness control, so darken the picture instead.
-                if Home.dim-screen && Home.screen-brightness < 100: Rectangle {
+                // HDMI screens have no brightness control, so darken the picture instead. An alarm has to be seen.
+                if !Apps.dialog.alert && Home.dim-screen && Home.screen-brightness < 100: Rectangle {
                     x: -screen.x; y: -screen.y; width: root.width; height: root.height;
                     background: #000000.with-alpha((100 - Home.screen-brightness) / 100 * 85%);
                 }

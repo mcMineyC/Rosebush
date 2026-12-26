@@ -1,0 +1,18 @@
+{
+  "id": "dev.rosebush.alarm",
+  "name": "Alarm",
+  "version": "1.0",
+  "api": 1,
+  "description": "Wakes you up, once or every week.",
+  "icon": "icon.png",
+  "daemons": [
+    { "name": "main", "run": { "any": ["python3", "main.py"] } }
+  ],
+  "permissions": ["audio", "volume", "notifications", "entities"],
+  "widgets": [
+    { "id": "next", "name": "Next alarm", "size": "small" }
+  ],
+  "views": {
+    "main": { "file": "ui/alarms.slint", "component": "Alarms" }
+  }
+}

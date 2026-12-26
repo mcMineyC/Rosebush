@@ -294,7 +294,7 @@ export struct DashboardOption { title: string, path: string }
 
 export global Setup {
     in-out property <bool> open;
-    // 0 network, 1 display, 2 notifications, 3 voice, 4 logs, 5 sound, 6 keyboard, 7 apps.
+    // 0 network, 1 display, 2 notifications, 3 voice, 4 logs, 5 sound, 6 keyboard, 7 apps, 8 an app's own settings, 9 storage.
     in-out property <int> section: 1;
     in-out property <string> status: "Not connected";
 
@@ -314,6 +314,16 @@ export global Setup {
     in-out property <string> browser-id;
     // The Home Assistant action that sends to this display, or why there is none.
     in-out property <string> notify-action: "Home Assistant is not connected";
+
+    // Where Rosebush keeps everything.
+    in-out property <string> data-folder;
+    in-out property <string> shared-folder;
+    in-out property <bool> data-is-usual: true;
+    in-out property <bool> data-can-move: true;
+    // How moving it goes.
+    in-out property <string> data-note;
+    callback choose-data-folder();
+    callback reset-data-folder();
 
     in-out property <string> log-level: "info";
     in-out property <[string]> logs;
@@ -405,7 +415,7 @@ export struct AppNode {
 // What an app shows in one place: parts, a component from its own Slint files, or a message.
 export struct AppView {
     app: string,
-    // "main" or the id of a widget.
+    // "main", "settings" or the id of a widget.
     view: string,
     nodes: [AppNode],
     nodes-height: length,
@@ -423,12 +433,23 @@ export struct AppEntry {
     status: string, status-text: string,
     permissions: [string],
     widgets: int, show-widgets: bool,
+    // Whether it has a place of its own in Settings.
+    has-settings: bool,
 }
 
 export struct AppDialog {
     open: bool, app: string, title: string, text: string, buttons: [string],
     has-field: bool, label: string, value: string, password: bool,
+    // Asks for a time instead.
+    has-time: bool, hour: int, minute: int,
+    // Asks for a file or a folder instead. `Apps.files` has what can be chosen.
+    asks-file: bool, asks-folder: bool,
+    // Fills the screen.
+    alert: bool,
 }
+
+export struct FileRow { name: string, path: string, is-folder: bool, detail: string }
+export struct FilePlace { name: string, path: string }
 
 export global Apps {
     in-out property <[AppEntry]> items;
@@ -439,19 +460,37 @@ export global Apps {
     in-out property <[AppWidget]> widgets;
     in-out property <length> widgets-height;
     in-out property <AppDialog> dialog;
+    // The app whose own settings were opened last in Settings, and what it shows there.
+    in-out property <AppEntry> settings-entry;
+    in-out property <AppView> settings;
     // The app whose details are open in Settings, or empty.
     in-out property <string> details;
 
-    // Which of the two places where apps can be are on the screen.
+    // Which of the places where apps can be are on the screen.
     in-out property <bool> on-page;
     in-out property <bool> on-home: true;
+    in-out property <bool> on-settings;
     callback moved();
 
     callback open(app: string);
     callback leave();
+    callback open-settings(app: string);
     // "allow", "start", "stop", "uninstall", "show-widgets" or "hide-widgets".
     callback command(app: string, command: string);
+    // Opens a dialog about it.
+    callback ask-uninstall(app: string);
     callback answer(button: string, text: string);
+
+    // The folder that is open while a dialog asks for a file.
+    in-out property <string> folder;
+    // The same for people.
+    in-out property <string> folder-name;
+    // Empty at the top.
+    in-out property <string> parent-folder;
+    in-out property <[FileRow]> files;
+    in-out property <string> files-note;
+    in-out property <[FilePlace]> places;
+    callback browse(folder: string);
 
     // What someone did to a part of a view.
     callback tapped(app: string, view: string, id: string);

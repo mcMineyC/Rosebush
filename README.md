@@ -27,6 +27,11 @@ Open Settings, Network and enter the address and a long-lived access token
 Settings are kept in `~/.local/share/rosebush/settings.json`, readable only by you. Rosebud picks
 the light, thermostat, player and so on by itself; name others under `entities` in that file.
 
+Settings, Storage moves all of this to another folder: settings, apps and the files that apps share. It makes a folder
+`Rosebush` in the one that you choose, and `~/.local/share/rosebush/location` says where that is. The paths in this file
+are the usual ones. The disk has to keep files private, so FAT and exFAT do not work, and it has to be there when Rosebush
+starts. If it is not, neither program runs, instead of starting with empty settings. On a Pi, they try again every three seconds. To start anew in the usual folder, delete `location`.
+
 Tap "Up next" on the Today page for a full-screen calendar by month, week or day. It shows the calendars of the
 dashboard, or all of them if the dashboard has none. Tap a day to open it.
 Pinch the hours of a week or day to zoom.

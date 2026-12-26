@@ -11,7 +11,7 @@ socket, one JSON object per line, so they can be written in any language.
 - [The manifest](#the-manifest) and [permissions](#permissions)
 - [The connection](#the-connection), [requests](#requests) and [events](#events)
 - [Views from the toolkit](#views-from-the-toolkit) and [views in Slint](#views-in-slint)
-- [Widgets](#widgets), [entities](#entities-in-home-assistant), [hardware](#hardware)
+- [Widgets](#widgets), [settings](#settings), [times](#times), [files](#files), [entities](#entities-in-home-assistant), [hardware](#hardware)
 - [Other platforms](#other-platforms), [safety](#safety), [limits](#limits), [finding problems](#finding-problems)
 
 ## Your first app
@@ -83,6 +83,9 @@ four entities, a dialog, speech both ways and notifications:
 
     scripts/pack_app.py examples/apps/plant ~/.local/share/rosebush/apps/drop/
 
+[examples/apps/alarm](../examples/apps/alarm) is an alarm clock: its page is a Slint file, it keeps time by itself, plays a sound it made, and asks a question on the
+screen that Home Assistant can answer too.
+
 ## How it works
 
     app's programs  <-- run/apps.sock -->  rosebush (service)  <-- run/rosebush.sock -->  rosebud (display)
@@ -95,7 +98,8 @@ four entities, a dialog, speech both ways and notifications:
   data, or brings Slint files that the display runs.
 - The messages are defined in `protocol/src/apps.rs`.
 
-Everything lies in `~/.local/share/rosebush/apps`, readable only by the user of the service:
+Everything lies in the folder `apps` of the data folder, readable only by the user of the service. The data folder is
+`~/.local/share/rosebush` unless Settings, Storage names another one:
 
 | Path | What is in it |
 | --- | --- |
@@ -105,6 +109,8 @@ Everything lies in `~/.local/share/rosebush/apps`, readable only by the user of 
 | `archive/<id>-<version>.zip` | The zip files that were installed. |
 | `apps.json` | What the person allowed, stopped and hid. |
 | `toolkit/` | Rosebush's own Slint files, for the Slint views of apps. |
+
+Beside `apps` is the folder `files`, which all apps share. See [files](#files).
 
 ## How an app registers
 
@@ -125,6 +131,7 @@ There is no call to register. Dropping the zip is all, and the manifest says the
    | `ROSEBUSH_SOCKET` | The unix socket to connect to. |
    | `ROSEBUSH_TOKEN` | Proves which app this is. New with every start of the app. |
    | `ROSEBUSH_DATA`, `HOME` | The folder for the app's own files. |
+   | `ROSEBUSH_FILES` | The folder that all apps share. |
    | `ROSEBUSH_APP` | The app's `id`. |
    | `PYTHONUNBUFFERED` | `1`, so that what Python prints reaches the log at once. |
 
@@ -135,7 +142,7 @@ There is no call to register. Dropping the zip is all, and the manifest says the
 The whole conversation of the counter, as it goes over the socket (`>` from the app):
 
     > {"type":"hello","token":"5f0c…"}
-    < {"type":"welcome","api":1,"permissions":["entities"],"volumes":{"media":60,"assistant":70,"notification":50}}
+    < {"type":"welcome","api":1,"permissions":["entities"],"volumes":{"media":60,"assistant":70,"notification":50},"format":{"use-24-hour":false,"week-starts-on-monday":false}}
     > {"type":"set-entities","ref":1,"entities":[{"type":"sensor","id":"count","name":"Count","icon":"mdi:counter"}]}
     < {"type":"done","ref":1,"result":null}
     > {"type":"show","view":"main","root":{"type":"column","children":[…]}}
@@ -192,7 +199,7 @@ The whole conversation of the counter, as it goes over the socket (`>` from the 
 | `daemons` | required | At least one. `name` is for the log. |
 | `daemons[].run` | required | The program and its arguments for each platform, or `any`. Platforms are `linux-aarch64` (the Pi), `linux-x86_64`, `macos-x86_64`, `macos-aarch64`. The program is a file in the zip, or a command of the system such as `python3`. If a daemon has nothing for this computer, the app is "not made for this device". |
 | `permissions` | | See below. |
-| `widgets` | | `id` like above, but not `main`. `size` is `small`, `medium` or `large`. |
+| `widgets` | | `id` like above, but not `main` or `settings`. `size` is `small`, `medium` or `large`. |
 | `views` | | Which views are Slint files: `main` or the id of a widget. All others come from `show`. |
 
 ### Permissions
@@ -240,7 +247,7 @@ Must be the first line. `rosebush.App()` does it.
 {"type": "show", "view": "main", "root": {"type": "text", "text": "Hello", "style": "headline"}}
 ```
 
-Replaces the whole view. `view` is `main`, which is also what it is when left out, or the id of a widget. `root` is described under
+Replaces the whole view. `view` is `main`, which is also what it is when left out, `settings`, or the id of a widget. `root` is described under
 [Views from the toolkit](#views-from-the-toolkit). Show a view whenever it changes, whether or not someone looks. Rosebush passes on the
 latest one 20 times a second at most. Python: `app.show(root, view="main")`
 
@@ -276,8 +283,10 @@ Python: `app.call("light.turn_on", entity_id="light.desk", brightness_pct=40)`
 {"type": "play", "ref": 3, "source": "sounds/rain.mp3", "title": "Rain", "artist": "Plant", "album": "", "cover": "rain.png"}
 ```
 
-Plays MP3, WAV, FLAC and the like through the speaker at the media volume, and shows it on the Media page. `source` and `cover` are files of the app or
+Plays MP3, WAV, FLAC and the like through the speaker at the media volume, and shows it on the Media page. `source` and `cover` are files of the app, shared files or
 http addresses. The file is loaded completely first, so endless streams do not work. Other music pauses. Done when it starts.
+With `"repeat": true`, the sound plays over and over until something stops it.
+
 How it goes on arrives as `playback`. Python: `app.play("sounds/rain.mp3", title="Rain")`
 
 ### control-playback
@@ -360,6 +369,28 @@ and brings up the keyboard. The result is `{"button": "Save", "text": "Mint"}`, 
 one dialog at a time: a new one closes the old. Python: `app.dialog("Sure?", buttons=["Yes", "No"])` returns the button,
 `app.input("Rename the plant", label="Name")` the text or `None`.
 
+```json
+{"type": "dialog", "ref": 9, "title": "Select time", "time": {"hour": 7, "minute": 0}}
+```
+
+With `time`, it asks for a time instead, as Android does: on the face of a clock or with the keyboard, with 12 or 24 hours as the person wants. Hours go from 0 to 23, and the `text` of
+the result is like `"07:05"`. Python: `app.pick_time("Select time", hour=7)` returns `(7, 5)` or `None`.
+
+```json
+{"type": "dialog", "ref": 10, "title": "Music", "file": {"extensions": ["mp3", "flac"]}}
+```
+
+With `file`, it asks for a file on this computer, starting in the shared folder. `text` in the result is the whole path. Without
+`extensions`, it offers all files. The file may be on a disk that is gone later, so copy what you need. Python:
+`app.pick_file("Music", ["mp3", "flac"])` returns the path or `None`.
+
+```json
+{"type": "dialog", "ref": 11, "title": "7:00", "text": "Work", "buttons": ["Stop", "Snooze"], "alert": true}
+```
+
+With `alert`, it fills the whole screen and comes before all other dialogs. Only its buttons close it. Use it for what cannot wait, such as an alarm.
+Python: `app.alert("7:00", "Work", ["Stop", "Snooze"])` returns the button, or `""` if the dialog was closed in another way, for example because the display stopped.
+
 ### set-entities
 
 ```json
@@ -379,7 +410,7 @@ All of the app's entities at once. See [Entities](#entities-in-home-assistant). 
 ## Events
 
 ```json
-{"type": "welcome", "api": 1, "permissions": ["home"], "volumes": {"media": 60, "assistant": 70, "notification": 50}}
+{"type": "welcome", "api": 1, "permissions": ["home"], "volumes": {"media": 60, "assistant": 70, "notification": 50}, "format": {"use-24-hour": true, "week-starts-on-monday": false}}
 {"type": "opened", "view": "main", "width": 872, "height": 436}
 {"type": "closed", "view": "main"}
 {"type": "input", "view": "main", "id": "target", "value": 45}
@@ -387,6 +418,7 @@ All of the app's entities at once. See [Entities](#entities-in-home-assistant). 
 {"type": "playback", "state": "paused"}
 {"type": "playback-command", "command": "next"}
 {"type": "volumes", "media": 30, "assistant": 70, "notification": 50}
+{"type": "format", "use-24-hour": true, "week-starts-on-monday": true}
 {"type": "entity-command", "entity": "target", "value": 45}
 {"type": "done", "ref": 5, "result": {"media": 30, "assistant": 70, "notification": 50}}
 {"type": "failed", "ref": 2, "error": "light.turn_on failed: 400 Bad Request"}
@@ -401,6 +433,7 @@ All of the app's entities at once. See [Entities](#entities-in-home-assistant). 
 | `playback` | A sound from `play` is `playing`, `paused` or `stopped`. It also stops when other music starts. |
 | `playback-command` | Someone used the player's buttons for a track from `now-playing`: `"play"`, `"pause"`, `"stop"`, `"next"`, `"previous"` or `{"seek": 90.5}`. Also `"pause"` when other music starts. Afterwards the app is no longer what plays. |
 | `volumes` | Someone changed them. |
+| `format` | Someone changed how times are written. See [Times](#times). |
 | `entity-command` | Home Assistant changed an entity. Do it, then confirm with `set-state`. |
 | `done`, `failed` | The answers to requests. |
 
@@ -514,7 +547,7 @@ The component gets the size of its place, and must fit into 1024 × 536 as well 
 | `Tile` | `icon`, `title`, `status` and those of `Card` |
 | `SliderTile` | `icon`, `title`, `value`, `on`, `available`, `switchable`, `switched(bool)`, `level-set(float)`, `held` |
 | `ClimateTile` | `title`, `status`, `target`, `minimum`, `maximum`, `available`, `target-set(int)` |
-| `Rosebush` | `action(string)`, and `dark` |
+| `Rosebush` | `action(string)`, `dark`, `use-24-hour` and `week-starts-on-monday` |
 | `@material` | All of Slint's [Material components](https://material.slint.dev) |
 | Your own files | Relative to the file, as usual. So are pictures with `@image-url`. |
 
@@ -553,6 +586,49 @@ Widgets stand on the For you page below the cards. Name them in the manifest, an
 | `large` | 872 × 180 |
 
 A widget appears once the app has shown it. The person can hide the widgets of an app in Settings, Apps.
+
+## Settings
+
+An app that shows a view called `settings` gets a place of its own in the list on the left of Settings, with its icon and name. It needs nothing in the manifest:
+
+```python
+app.show(column(
+    card(text("Volume"), slider("volume", 60)),
+    card(switch("loud", "Louder and louder", True)),
+), view="settings")
+```
+
+What someone changes arrives as `input` with the view `settings`. The app keeps it, in its data folder, and shows the view again. There is room for 590 × 472, and longer views
+scroll. It comes from the toolkit, not from a Slint file, and is there while the app runs.
+
+## Times
+
+Settings, Display has a 24-hour clock and weeks that start on Monday. Apps should follow both, and not have such settings themselves. `welcome` brings them as `format`, and a `format`
+event comes within a second when someone changes them. Python: `app.format`, and
+
+```python
+app.clock(19, 5)    # "7:05 PM" or "19:05"
+app.weekdays()      # [6, 0, 1, …] or [0, 1, 2, …], where Monday is 0
+
+@app.on("format")
+def format_changed(event):
+    show()          # Write all times anew.
+```
+
+Slint files have `Rosebush.use-24-hour` and `Rosebush.week-starts-on-monday`.
+
+## Files
+
+| Folder | In Python | For |
+| --- | --- | --- |
+| `ROSEBUSH_DATA` | `rosebush.DATA` | What only this app needs. It goes when the app is uninstalled. |
+| `ROSEBUSH_FILES` | `rosebush.FILES` | What other apps or the person can use as well, such as music, pictures and downloads. It stays. |
+
+Read and write both like any folder; neither needs a permission. `play`, covers and pictures take files from both, and from the unpacked app.
+Put your files into a folder of their own in the shared one, and do not replace files of others.
+
+The person can move all data to another folder in Settings, Storage. The app then starts anew with other paths, so save
+only what comes after `ROSEBUSH_FILES`, never the whole path.
 
 ## Entities in Home Assistant
 
@@ -623,7 +699,7 @@ run there could do so in two ways, neither of which exists yet: as WebAssembly i
 over the network. Both would keep the protocol and the views as they are, because an app never draws by itself. To stay ready for that:
 
 - Prefer the toolkit, and keep `any` in `run` where a script will do.
-- Do not depend on paths other than `ROSEBUSH_DATA` and the working folder.
+- Do not depend on paths other than `ROSEBUSH_DATA`, `ROSEBUSH_FILES` and the working folder.
 
 What already works on Android is an app's entities: the phone sees them through Home Assistant.
 
@@ -632,7 +708,7 @@ What already works on Android is an app's entities: the phone sees them through 
 Permissions decide what Rosebush does for an app. They are **not** a sandbox. The programs run as the same user as Rosebush. A malicious app could read that user's
 files, including `settings.json` with Home Assistant's access token, and use the network without asking. Only drop apps that you trust, as you would with any program.
 
-What Rosebush does see to: apps never get the token through the protocol, zip files cannot write outside their folder, pictures and sounds come only from the app's own folders,
+What Rosebush does see to: apps never get the token through the protocol, zip files cannot write outside their folder, pictures and sounds come only from the app's own folders and the shared one,
 other users of the computer cannot connect, dialogs carry the name of the app, and the microphone never opens without the listening screen.
 
 ## Limits

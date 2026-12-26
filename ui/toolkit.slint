@@ -10,4 +10,7 @@ export global Rosebush {
     // Tells the app's programs that someone used the part with this id.
     callback action(id: string);
     in property <bool> dark: true;
+    // How the person wants to read times and calendars.
+    in property <bool> use-24-hour;
+    in property <bool> week-starts-on-monday;
 }

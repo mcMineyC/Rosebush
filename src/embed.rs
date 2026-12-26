@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
 
 static TOOLKIT: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/toolkit.rs"));
@@ -20,29 +20,29 @@ const FRAME: &str = "RosebushFrame";
 /// The properties that an app has set, by global.
 pub type Properties = BTreeMap<String, Map<String, serde_json::Value>>;
 
-/// The colours for `Frame`s.
+/// The colours for `Frame`s, and how they write times.
 #[derive(Clone)]
 pub struct Look {
     pub schemes: Value,
     pub dark: bool,
+    pub use_24_hour: bool,
+    pub week_starts_on_monday: bool,
 }
 
 /// Writes the files that apps import to where the compiler can read them.
 fn toolkit() -> Result<PathBuf, String> {
-    static FOLDER: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    FOLDER
-        .get_or_init(|| {
-            let folder = rosebush_protocol::data_directory().join("apps/toolkit");
-            for (name, contents) in TOOLKIT {
-                let path = folder.join(name);
-                if fs::read(&path).is_ok_and(|old| old == *contents) {
-                    continue;
-                }
-                fs::create_dir_all(path.parent().unwrap_or(&folder)).and_then(|()| fs::write(&path, contents)).map_err(|error| format!("Could not write {}: {error}", path.display()))?;
-            }
-            Ok(folder)
-        })
-        .clone()
+    // Several views compile at the same time. Not only once, because the data folder can move.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap();
+    let folder = rosebush_protocol::data_directory().join("apps/toolkit");
+    for (name, contents) in TOOLKIT {
+        let path = folder.join(name);
+        if fs::read(&path).is_ok_and(|old| old == *contents) {
+            continue;
+        }
+        fs::create_dir_all(path.parent().unwrap_or(&folder)).and_then(|()| fs::write(&path, contents)).map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+    }
+    Ok(folder)
 }
 
 /// Takes a second or more, so not for the window's thread.
@@ -154,9 +154,12 @@ impl State {
 
     fn show_look(&self, instance: &ComponentInstance) {
         let look = self.look.borrow();
-        let shown = instance.set_global_property("MaterialPalette", "schemes", look.schemes.clone()).and_then(|()| instance.set_global_property("Rosebush", "dark", look.dark.into())).and_then(|()| instance.set_property("dark", look.dark.into()));
+        let mut shown = instance.set_global_property("MaterialPalette", "schemes", look.schemes.clone()).and_then(|()| instance.set_property("dark", look.dark.into()));
+        for (name, value) in [("dark", look.dark), ("use-24-hour", look.use_24_hour), ("week-starts-on-monday", look.week_starts_on_monday)] {
+            shown = shown.and_then(|()| instance.set_global_property("Rosebush", name, value.into()));
+        }
         if let Err(error) = shown {
-            log::error!("An app does not get the colours: {error}");
+            log::error!("An app does not get the look: {error}");
         }
     }
 

@@ -9,7 +9,7 @@ use crate::voice::{self, AppEntity, AppSound};
 use home::{Access, Watch};
 use package::Folders;
 use process::{Process, Surroundings};
-use rosebush_protocol::apps::{API, AppCommand, AppEvent, AppInfo, AppRequest, AppStatus, DialogRequest, Entity, EntityKind, MAIN_VIEW, Manifest, Node, Permission, PlayingState, Track, socket_path};
+use rosebush_protocol::apps::{API, AppCommand, AppEvent, AppInfo, AppRequest, AppStatus, DialogRequest, Entity, EntityKind, Format, MAIN_VIEW, Manifest, Node, Permission, PlayingState, SETTINGS_VIEW, Track, socket_path};
 use rosebush_protocol::{PlaybackCommand, PlaybackState, Volumes, to_line, write_private};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -72,6 +72,7 @@ pub struct Load {
     data: Vec<u8>,
     state: PlaybackState,
     cover: String,
+    repeat: bool,
 }
 
 /// The way back to an app.
@@ -169,7 +170,7 @@ pub struct Apps {
 
 impl Apps {
     /// Reads what is installed. `run` starts it.
-    pub fn new(data: &Path) -> std::io::Result<(Self, Host)> {
+    pub fn new(data: &Path, home: &Path) -> std::io::Result<(Self, Host)> {
         let folders = Folders::new(data)?;
         let (sender, receiver) = mpsc::channel();
         let entities = Arc::new(Mutex::new(Vec::new()));
@@ -182,6 +183,7 @@ impl Apps {
         };
         let mut host = Host {
             data: data.to_owned(),
+            home: home.to_owned(),
             folders,
             sender: sender.clone(),
             receiver,
@@ -199,6 +201,7 @@ impl Apps {
             playing: None,
             last_sound: 0,
             volumes: Volumes::default(),
+            format: read_format(data).unwrap_or_default(),
             shown: Vec::new(),
             dropped: HashMap::new(),
         };
@@ -227,6 +230,8 @@ impl Apps {
 
 pub struct Host {
     data: PathBuf,
+    /// Has the socket.
+    home: PathBuf,
     folders: Folders,
     sender: Sender<Message>,
     receiver: Receiver<Message>,
@@ -249,6 +254,7 @@ pub struct Host {
     playing: Option<Playing>,
     last_sound: u64,
     volumes: Volumes,
+    format: Format,
     shown: Vec<AppInfo>,
     /// Zip files in the drop folder with their size and time, to see when they are complete.
     dropped: HashMap<PathBuf, (u64, Option<SystemTime>)>,
@@ -257,7 +263,7 @@ pub struct Host {
 impl Host {
     /// Starts the apps and serves them from now on.
     pub fn run(mut self, service: Arc<Service>) {
-        match listen(&socket_path(&self.data)) {
+        match listen(&socket_path(&self.home)) {
             Ok(listener) => {
                 let (tokens, sender) = (self.tokens.clone(), self.sender.clone());
                 thread::spawn(move || accept(&listener, &tokens, &sender));
@@ -285,6 +291,7 @@ impl Host {
                 if looked.elapsed() >= LOOK_EVERY {
                     looked = Instant::now();
                     self.look_for_zips(&service);
+                    self.follow_format();
                 }
                 self.check_processes();
                 // The list goes first, because it says which apps there are.
@@ -297,6 +304,13 @@ impl Host {
                 }
             }
         });
+    }
+
+    /// The display keeps this in its own file, and saves it at every change.
+    fn follow_format(&mut self) {
+        let Some(format) = read_format(&self.data).filter(|format| *format != self.format) else { return };
+        self.format = format;
+        self.links.values().for_each(|(_, link)| link.send(&AppEvent::Format(format)));
     }
 
     // Installing
@@ -417,10 +431,10 @@ impl Host {
     }
 
     fn check_processes(&mut self) {
-        let socket = socket_path(&self.data);
+        let socket = socket_path(&self.home);
         for (id, app) in &mut self.apps {
             let (program, data) = (self.folders.program(id), self.folders.data(id));
-            let surroundings = Surroundings { program: &program, data: &data, socket: &socket, token: &app.token };
+            let surroundings = Surroundings { program: &program, data: &data, shared: self.folders.shared(), socket: &socket, token: &app.token };
             app.processes.iter_mut().for_each(|process| process.check(&app.manifest, &surroundings));
         }
     }
@@ -482,7 +496,7 @@ impl Host {
             Message::Joined(id, app, link) => {
                 let Some(known) = self.apps.get(&app) else { return };
                 self.volumes = service.volumes();
-                link.send(&AppEvent::Welcome { api: API, permissions: known.manifest.permissions.clone(), volumes: self.volumes });
+                link.send(&AppEvent::Welcome { api: API, permissions: known.manifest.permissions.clone(), volumes: self.volumes, format: self.format });
                 for ((_, view), (width, height)) in self.open.iter().filter(|((owner, _), _)| *owner == app) {
                     link.send(&AppEvent::Opened { view: view.clone(), width: *width, height: *height });
                 }
@@ -631,7 +645,7 @@ impl Host {
         match request {
             AppRequest::Hello { .. } => return Err("Already connected".into()),
             AppRequest::Show { view, mut root } => {
-                if view != MAIN_VIEW && !known.manifest.widgets.iter().any(|widget| widget.id == view) {
+                if view != MAIN_VIEW && view != SETTINGS_VIEW && !known.manifest.widgets.iter().any(|widget| widget.id == view) {
                     return Err(format!("The manifest has no widget \"{view}\""));
                 }
                 root.check()?;
@@ -666,13 +680,13 @@ impl Host {
                 thread::spawn(move || link.answer(&reference, access.call_service(&domain, &service, &data)));
                 return Ok(None);
             }
-            AppRequest::Play { source, title, artist, album, cover } => {
+            AppRequest::Play { source, repeat, title, artist, album, cover } => {
                 self.last_sound += 1;
                 let (number, sender, reference, app) = (self.last_sound, self.sender.clone(), reference.clone(), app.to_owned());
                 let file = self.folders.resolve(&app, &source);
                 let state = PlaybackState { server: known.manifest.name.clone(), title, artist, album, speed: 1., commands: names(&[PlaybackCommand::Play, PlaybackCommand::Pause, PlaybackCommand::Stop]), ..Default::default() };
                 thread::spawn(move || {
-                    let loaded = load(&source, file, MAX_SOUND_BYTES).and_then(|data| voice::check_sound(data.clone()).map(|()| Box::new(Load { app, data, state, cover })));
+                    let loaded = load(&source, file, MAX_SOUND_BYTES).and_then(|data| voice::check_sound(data.clone()).map(|()| Box::new(Load { app, data, state, cover, repeat })));
                     let _ = sender.send(Message::Loaded(number, connection, reference, loaded));
                 });
                 return Ok(None);
@@ -722,13 +736,16 @@ impl Host {
                 service.app_notification(title, message, if tag.is_empty() { tag } else { format!("{app}/{tag}") });
             }
             AppRequest::ClearNotification { tag } => service.app_notification(String::new(), String::new(), format!("{app}/{tag}")),
-            AppRequest::Dialog { title, text, buttons, field } => {
+            AppRequest::Dialog { title, text, buttons, field, time, file, alert } => {
+                if time.is_some_and(|time| time.hour > 23 || time.minute > 59) {
+                    return Err("That is not a time of the day".into());
+                }
                 // One at a time from each app, or it could lock the screen.
                 self.close_dialogs(service, |owner, _| owner == app);
                 self.last_dialog += 1;
                 self.dialogs.insert(self.last_dialog, (app.to_owned(), connection, reference.clone()));
                 let buttons = if buttons.is_empty() { vec!["OK".into()] } else { buttons.into_iter().take(3).collect() };
-                service.show_dialog(app.to_owned(), DialogRequest { id: self.last_dialog, title, text, buttons, field });
+                service.show_dialog(app.to_owned(), DialogRequest { id: self.last_dialog, title, text, buttons, field, time, file, alert });
                 return Ok(None);
             }
             AppRequest::SetEntities { mut entities } => {
@@ -819,7 +836,7 @@ impl Host {
         }
         self.yield_music(service);
         service.pause_sendspin();
-        if !service.play_app_sound(AppSound { number, title: load.state.title.clone(), data: load.data }) {
+        if !service.play_app_sound(AppSound { number, title: load.state.title.clone(), data: load.data, repeat: load.repeat }) {
             return Err("Turn on the voice satellite in Settings, Voice. It owns the speaker".into());
         }
         self.load_cover(&load.app, &load.cover);
@@ -964,9 +981,16 @@ fn load(name: &str, file: Option<PathBuf>, limit: u64) -> Result<Vec<u8>, String
         Some(file) if fs::metadata(&file).is_ok_and(|about| about.len() > limit) => return Err(format!("{name} is too big")),
         Some(file) => fs::read(file).map_err(|error| format!("{name}: {error}"))?,
         None if name.starts_with("http://") || name.starts_with("https://") => voice::fetch(name)?,
-        None => return Err(format!("There is no file \"{name}\" in the app's folders")),
+        None => return Err(format!("There is no file \"{name}\" in the app's folders or the shared one")),
     };
     if data.len() as u64 > limit { Err(format!("{name} is too big")) } else { Ok(data) }
+}
+
+/// `None` if the display has no settings yet.
+fn read_format(data: &Path) -> Option<Format> {
+    let settings: Value = serde_json::from_slice(&fs::read(data.join("settings.json")).ok()?).ok()?;
+    let is = |name: &str| settings[name].as_bool().unwrap_or_default();
+    Some(Format { use_24_hour: is("use_24_hour_mode"), week_starts_on_monday: is("week_starts_on_monday") })
 }
 
 // Connections

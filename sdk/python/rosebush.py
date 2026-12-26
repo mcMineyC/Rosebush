@@ -24,6 +24,8 @@ import threading
 
 DATA = os.environ.get("ROSEBUSH_DATA", ".")
 """The folder for the app's own files. It survives updates."""
+FILES = os.environ.get("ROSEBUSH_FILES", ".")
+"""The folder that all apps share. The person can move it, so never save this path: keep only what comes after it."""
 
 
 class Refused(Exception):
@@ -34,6 +36,8 @@ class App:
     def __init__(self):
         self.permissions = []
         self.volumes = {}
+        self.format = {"use-24-hour": False, "week-starts-on-monday": False}
+        """How the person wants to read times, from Rosebush's settings. "format" events say when it changes."""
         self.states = {}
         """Home Assistant's states by entity, as far as `watch` asked for them."""
         self.open_views = {}
@@ -96,6 +100,9 @@ class App:
         kind = event["type"]
         if kind == "welcome":
             self.permissions, self.volumes = event["permissions"], event["volumes"]
+            self.format = event.get("format", self.format)
+        elif kind == "format":
+            self.format = {name: event[name] for name in self.format}
         elif kind == "volumes":
             self.volumes = {name: event[name] for name in ("media", "assistant", "notification")}
         elif kind == "states":
@@ -105,6 +112,18 @@ class App:
             self.open_views[event["view"]] = (event["width"], event["height"])
         elif kind == "closed":
             self.open_views.pop(event["view"], None)
+
+    # Writing times like the rest of the screen
+
+    def clock(self, hour, minute):
+        """Such as "7:05 PM" or "19:05"."""
+        if self.format["use-24-hour"]:
+            return f"{hour}:{minute:02}"
+        return f"{hour % 12 or 12}:{minute:02} {'AM' if hour < 12 else 'PM'}"
+
+    def weekdays(self):
+        """The days in the order of a calendar's columns. Monday is 0 and Sunday is 6, as in Python's `time`."""
+        return [0, 1, 2, 3, 4, 5, 6] if self.format["week-starts-on-monday"] else [6, 0, 1, 2, 3, 4, 5]
 
     # Requests
 
@@ -150,8 +169,9 @@ class App:
         domain, _, service = action.partition(".")
         return self.ask("call-service", domain=domain, service=service, data=data)
 
-    def play(self, source, title="", artist="", album="", cover=""):
-        self.ask("play", source=source, title=title, artist=artist, album=album, cover=cover)
+    def play(self, source, title="", artist="", album="", cover="", repeat=False):
+        """Plays a file from `DATA`, the app's own folder or `FILES`, or an address."""
+        self.ask("play", source=source, title=title, artist=artist, album=album, cover=cover, repeat=repeat)
 
     def pause(self):
         self.send("control-playback", command="pause")
@@ -192,6 +212,21 @@ class App:
         field = {"label": label, "value": value, "password": password}
         answer = self.ask("dialog", timeout=None, title=title, text=text, buttons=[button], field=field)
         return answer["text"] if answer["button"] else None
+
+    def pick_time(self, title="Select time", hour=12, minute=0):
+        """Asks for a time, on the face of a clock. Returns (hour, minute), or `None` if someone closed it."""
+        answer = self.ask("dialog", timeout=None, title=title, time={"hour": hour, "minute": minute})
+        return tuple(int(part) for part in answer["text"].split(":")) if answer["button"] else None
+
+    def pick_file(self, title="Choose a file", extensions=()):
+        """Asks for a file on this computer, such as app.pick_file("Music", ["mp3", "flac"]).
+        Returns its whole path, or `None` if someone closed it. It may be gone later, so copy what you need."""
+        answer = self.ask("dialog", timeout=None, title=title, file={"extensions": list(extensions)})
+        return answer["text"] if answer["button"] else None
+
+    def alert(self, title, text="", buttons=("OK",)):
+        """Like `dialog`, but fills the screen and comes before everything else, for what cannot wait."""
+        return self.ask("dialog", timeout=None, title=title, text=text, buttons=list(buttons), alert=True)["button"]
 
     def set_entities(self, *entities):
         """Offers these to Home Assistant, in place of all earlier ones. See `entity`."""

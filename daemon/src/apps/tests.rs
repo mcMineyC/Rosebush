@@ -30,6 +30,7 @@ def used(event):
             rosebush.text(refused("show", root={"type": "image", "src": "../../../daemon.json"})),
             rosebush.text(refused("set-state", entity="mode", state="Loud")),
             rosebush.text(os.environ["HOME"]),
+            rosebush.text(refused("show", root={"type": "image", "src": os.path.join(rosebush.FILES, "shared.png")})),
         ))
 
 @app.on("entity-command")
@@ -122,6 +123,7 @@ fn an_app_lives_its_whole_life() {
     assert_eq!(display.wait_for_view().text, "Yes");
 
     // It gets no further than its manifest says.
+    fs::write(folder.join("files/shared.png"), "x").unwrap();
     display.input("limits");
     let said: Vec<_> = display.wait_for_view().children.into_iter().map(|child| child.text).collect();
     assert!(said[0].contains("permission \"home\""), "{said:?}");
@@ -129,6 +131,7 @@ fn an_app_lives_its_whole_life() {
     assert!(said[2].contains("no picture"), "{said:?}");
     assert!(said[3].contains("not a state"), "{said:?}");
     assert!(said[4].ends_with("apps/data/dev.example.test"), "{said:?}");
+    assert_eq!(said[5], "", "shared files are for everyone");
 
     // Home Assistant changes an entity, and the app confirms.
     let entity = service_entities(&service);
@@ -202,6 +205,91 @@ fn the_counter_counts() {
     command(&display, AppCommand::Input { view: "main".into(), id: "add".into(), value: Value::Null });
     assert_eq!(display.wait_for_view().children[0].children[2].text, "1");
     until("the state", || service_entities(&service)[0].entity.state == 1);
+    service.stop_apps();
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// The alarm in the examples, with an alarm that is due.
+#[test]
+fn the_alarm_rings_until_someone_stops_it() {
+    const ALARM: &str = "dev.rosebush.alarm";
+    let folder = temporary("alarm");
+    let mut settings = Settings::default();
+    (settings.voice.enabled, settings.sendspin.enabled, settings.remote.enabled) = (false, false, false);
+    settings.save(&folder).unwrap();
+    let data = folder.join("apps/data").join(ALARM);
+    fs::create_dir_all(&data).unwrap();
+    let due = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() - 5;
+    let alarm = json!({"id": 1, "hour": 7, "minute": 0, "days": [], "name": "Gym", "on": false, "snooze": due, "since": due});
+    fs::write(data.join("alarms.json"), json!({"alarms": [alarm], "last": 1}).to_string()).unwrap();
+    let saved = || serde_json::from_slice::<Value>(&fs::read(data.join("alarms.json")).unwrap()).unwrap();
+
+    let service = Service::start(&folder).unwrap();
+    let mut display = Display::connect(&folder);
+    let partial = folder.join("partial");
+    let files = [
+        ("manifest.json", include_str!("../../../examples/apps/alarm/manifest.json")),
+        ("main.py", include_str!("../../../examples/apps/alarm/main.py")),
+        ("schedule.py", include_str!("../../../examples/apps/alarm/schedule.py")),
+        ("ui/alarms.slint", include_str!("../../../examples/apps/alarm/ui/alarms.slint")),
+        ("sound.py", include_str!("../../../examples/apps/alarm/sound.py")),
+        ("rosebush.py", SDK),
+        ("icon.png", "x"),
+    ];
+    pack(&partial, &files);
+    fs::rename(partial, drop_folder(&folder).join("alarm.zip")).unwrap();
+    display.wait_for_status(AppStatus::NeedsReview);
+    let command = |display: &Display, command| display.0.get_ref().write_all(to_line(&Request::App { app: ALARM.into(), command }).as_bytes()).unwrap();
+    let dialog = |display: &mut Display| display.wait_for("the question", |event| if let Event::AppDialog { dialog, .. } = event { Some(dialog) } else { None });
+    let state = |id: &str| service_entities(&service).into_iter().find(|entity| entity.entity.id == id).unwrap().entity.state;
+    command(&display, AppCommand::Allow);
+    let question = dialog(&mut display);
+    assert_eq!((question.title.as_str(), question.text.as_str()), ("7:00 AM", "Gym"));
+    assert!(question.alert && question.buttons == ["Stop", "Snooze 9 min"], "{question:?}");
+    until("ringing", || state("ringing") == true);
+
+    // Snoozed, it is still to come.
+    command(&display, AppCommand::Answer { dialog: question.id, button: "Snooze 9 min".into(), text: String::new() });
+    until("quiet", || state("ringing") == false);
+    assert!(state("next_alarm").is_string() && saved()["alarms"][0]["snooze"].as_f64().unwrap() > due as f64 + 500.);
+
+    // Switched off, it is not.
+    command(&display, AppCommand::Input { view: "main".into(), id: "State.switch".into(), value: json!([1, false]) });
+    until("no alarm", || state("next_alarm").is_null());
+
+    // It writes times as Rosebud does, and has a place in Settings.
+    fs::write(folder.join("settings.json"), json!({"use_24_hour_mode": true, "week_starts_on_monday": true}).to_string()).unwrap();
+    display.wait_for("24 hours", |event| if let Event::AppProperties { values, .. } = event { (values.get("alarms")?[0]["time"] == "7:00" && values["alarms"][0]["period"] == "" && values["alarms"][0]["week"][0]["name"] == "Mon").then_some(()) } else { None });
+    command(&display, AppCommand::Input { view: "settings".into(), id: "snooze".into(), value: json!(15.2) });
+    display.wait_for("the snooze", |event| if let Event::AppView { view, root: Some(root), .. } = event { (view == "settings" && json!(root).to_string().contains("Snooze for 15 minutes")).then_some(()) } else { None });
+    assert_eq!(saved()["snooze"], 15);
+
+    // A file as its sound. Nothing can play it here, so the old sound stays.
+    let shared = folder.join("files/tune.mp3");
+    fs::write(&shared, "no music").unwrap();
+    command(&display, AppCommand::Input { view: "settings".into(), id: "choose-sound".into(), value: Value::Null });
+    let question = dialog(&mut display);
+    assert!(question.file.is_some_and(|filter| filter.extensions.contains(&"mp3".to_owned())));
+    command(&display, AppCommand::Answer { dialog: question.id, button: "OK".into(), text: shared.to_string_lossy().into_owned() });
+    assert!(dialog(&mut display).text.contains("not a sound"));
+    assert_eq!(saved()["sound"], "");
+    assert!(!data.join("own-sound.new").exists());
+
+    // A new one, on Saturdays and with a label.
+    let input = |display: &Display, id: &str, value: Value| command(display, AppCommand::Input { view: "main".into(), id: id.into(), value });
+    input(&display, "State.add", json!([]));
+    let question = dialog(&mut display);
+    assert_eq!(question.time.map(|time| (time.hour, time.minute)), Some((7, 0)));
+    command(&display, AppCommand::Answer { dialog: question.id, button: "OK".into(), text: "08:05".into() });
+    until("two alarms", || saved()["alarms"].as_array().unwrap().len() == 2);
+    input(&display, "State.toggle-day", json!([2, 5]));
+    input(&display, "State.change-label", json!([2]));
+    let question = dialog(&mut display);
+    command(&display, AppCommand::Answer { dialog: question.id, button: "OK".into(), text: "Swim".into() });
+    until("the label", || saved()["alarms"][1]["name"] == "Swim");
+    until("the new alarm", || state("next_alarm").as_str().is_some_and(|time| time.contains("T08:05:00")));
+    let new = &saved()["alarms"][1];
+    assert_eq!((&new["id"], &new["days"], &new["name"], &new["on"]), (&json!(2), &json!([5]), &json!("Swim"), &json!(true)));
     service.stop_apps();
     fs::remove_dir_all(folder).unwrap();
 }

@@ -2,15 +2,16 @@
 //! `rosebush` runs them, and this draws what they show.
 use crate::daemon::Daemon;
 use crate::embed::{self, Frame, Look, Properties};
+use crate::files;
 use crate::layout::{self, Pictures};
-use crate::{AppDialog, AppEntry, AppNode, AppView, AppWidget, Apps as Screen, MainWindow};
+use crate::{AppDialog, AppEntry, AppNode, AppView, AppWidget, Apps as Screen, FilePlace, FileRow, MainWindow, Setup};
 use rosebush_protocol::Request;
-use rosebush_protocol::apps::{AppCommand, AppInfo, AppStatus, DialogRequest, Field, Kind, MAIN_VIEW, Node, SlintView, WidgetSize};
+use rosebush_protocol::apps::{AppCommand, AppInfo, AppStatus, DialogRequest, Field, Kind, MAIN_VIEW, Node, SETTINGS_VIEW, SlintView, WidgetSize};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::thread;
 use std::time::SystemTime;
@@ -20,6 +21,9 @@ pub type Place = (String, String);
 
 const PAGE: (f32, f32) = (872., 436.);
 const PAGE_PADDING: f32 = 24.;
+/// Below the heading, as in `AppOwnSettings`.
+const SETTINGS: (f32, f32) = (590., 472.);
+const SETTINGS_PADDING: f32 = 20.;
 const WIDGET_HEIGHT: f32 = 180.;
 const WIDGET_PADDING: f32 = 20.;
 const WIDGET_GAP: f32 = 16.;
@@ -27,11 +31,31 @@ const WIDGET_GAP: f32 = 16.;
 const MAX_PICTURE: u32 = 1024;
 const ICON_SIZE: u32 = 192;
 
+/// The button that leaves an app where it is.
+const KEEP: &str = "Cancel";
+
 /// What waits for an answer.
 enum Question {
     App(String, DialogRequest),
     /// A text field in a view. It has no room for the keyboard where it is.
     Field(Place, String, Field),
+    /// Whether to uninstall this app.
+    Uninstall(String),
+    /// Where Rosebush should keep its data.
+    DataFolder,
+    /// Whether to move the data into this folder, or back to the usual one if it is empty.
+    MoveData(String),
+}
+
+impl Question {
+    /// Which files it asks for: `None` if it asks for something else, and `Some(None)` for a folder.
+    fn files(&self) -> Option<Option<&[String]>> {
+        match self {
+            Self::App(_, DialogRequest { file: Some(filter), .. }) => Some(Some(&filter.extensions)),
+            Self::DataFolder => Some(None),
+            _ => None,
+        }
+    }
 }
 
 /// A view from a Slint file.
@@ -53,6 +77,8 @@ struct State {
     /// The views that the apps know to be open, with their sizes.
     open: BTreeMap<Place, (f32, f32)>,
     questions: VecDeque<Question>,
+    /// The open folder, while a question asks for a file.
+    folder: Option<PathBuf>,
 }
 
 /// Pictures from files, kept until the files change.
@@ -119,6 +145,7 @@ impl Apps {
         }
         on!(on_moved, |apps| apps.follow_views());
         on!(on_open, |apps, app| apps.open(&app));
+        on!(on_open_settings, |apps, app| apps.open_settings(&app));
         on!(on_leave, |apps| apps.open(""));
         on!(on_command, |apps, app, command| {
             let command = match command.as_str() {
@@ -131,7 +158,24 @@ impl Apps {
             };
             apps.send(&app, command);
         });
+        on!(on_ask_uninstall, |apps, app| {
+            apps.state.borrow_mut().questions.push_front(Question::Uninstall(app.into()));
+            apps.show_question();
+        });
         on!(on_answer, |apps, button, text| apps.answer(&button, &text));
+        on!(on_browse, |apps, folder| apps.browse(PathBuf::from(folder.as_str())));
+        let setup = ui.global::<Setup>();
+        let ask = |question: fn() -> Question| {
+            let weak = Rc::downgrade(&apps);
+            move || {
+                if let Some(apps) = weak.upgrade() {
+                    apps.state.borrow_mut().questions.push_front(question());
+                    apps.show_question();
+                }
+            }
+        };
+        setup.on_choose_data_folder(ask(|| Question::DataFolder));
+        setup.on_reset_data_folder(ask(|| Question::MoveData(String::new())));
         on!(on_tapped, |apps, app, view, id| apps.input((app.into(), view.into()), id.into(), Value::Null));
         on!(on_switched, |apps, app, view, id, to| apps.change((app.into(), view.into()), id.into(), json!(to), |node| node.on = to));
         on!(on_leveled, |apps, app, view, id, value| {
@@ -161,15 +205,29 @@ impl Apps {
     // From rosebush
 
     pub fn show_list(self: &Rc<Self>, infos: Vec<AppInfo>) {
-        {
+        let gone = {
             let mut state = self.state.borrow_mut();
             let exists = |app: &str| infos.iter().any(|info| info.id == app);
             state.roots.retain(|(app, _), _| exists(app));
             state.nodes.retain(|(app, _), _| exists(app));
             state.properties.retain(|app, _| exists(app));
             state.embedded.retain(|(app, _), _| exists(app));
+            let asked = state.questions.len();
+            state.questions.retain(|question| !matches!(question, Question::Uninstall(app) if !exists(app)));
+            let answered = state.questions.len() < asked;
             state.infos = infos;
+            answered
+        };
+        if gone {
+            self.show_question();
         }
+        self.show_entries();
+        self.compile_views();
+        self.show_views();
+        self.follow_views();
+    }
+
+    fn show_entries(&self) {
         self.screen(|screen| {
             let state = self.state.borrow();
             let entries: Vec<_> = state.infos.iter().map(|info| self.entry(info)).collect();
@@ -179,11 +237,10 @@ impl Apps {
                 screen.set_details("".into());
             }
             screen.set_current(entries.iter().find(|entry| entry.id == current).cloned().unwrap_or_default());
+            let own_settings = screen.get_settings_entry().id;
+            screen.set_settings_entry(entries.iter().find(|entry| entry.id == own_settings).cloned().unwrap_or_default());
             screen.set_items(ModelRc::new(VecModel::from(entries)));
         });
-        self.compile_views();
-        self.show_views();
-        self.follow_views();
     }
 
     fn entry(&self, info: &AppInfo) -> AppEntry {
@@ -205,11 +262,13 @@ impl Apps {
             permissions: ModelRc::new(VecModel::from_iter(info.permissions.iter().map(|permission| SharedString::from(permission.describe())))),
             widgets: info.widgets.len() as i32,
             show_widgets: info.show_widgets,
+            has_settings: self.state.borrow().roots.contains_key(&(info.id.clone(), SETTINGS_VIEW.into())),
         }
     }
 
     pub fn show_view(self: &Rc<Self>, app: String, view: String, root: Option<Node>) {
         let place = (app, view);
+        let shows = root.is_some();
         let had = {
             let mut state = self.state.borrow_mut();
             let had = state.roots.contains_key(&place);
@@ -217,10 +276,13 @@ impl Apps {
                 Some(root) => drop(state.roots.insert(place.clone(), root)),
                 None => drop(state.roots.remove(&place)),
             }
-            had && state.roots.contains_key(&place)
+            had
         };
+        if place.1 == SETTINGS_VIEW && had != shows {
+            self.show_entries();
+        }
         // Where only the parts change, the window keeps everything else, and with it a finger that is on a slider.
-        if !had || !self.arrange_shown(&place) {
+        if !(had && shows) || !self.arrange_shown(&place) {
             self.show_views();
         }
     }
@@ -239,7 +301,11 @@ impl Apps {
         let mut state = self.state.borrow_mut();
         // A display that connects again hears of it a second time.
         if !state.questions.iter().any(|question| matches!(question, Question::App(owner, known) if *owner == app && known.id == dialog.id)) {
-            state.questions.push_back(Question::App(app, dialog));
+            if dialog.alert {
+                state.questions.push_front(Question::App(app, dialog));
+            } else {
+                state.questions.push_back(Question::App(app, dialog));
+            }
         }
         drop(state);
         self.show_question();
@@ -289,6 +355,12 @@ impl Apps {
         self.follow_views();
     }
 
+    fn open_settings(&self, app: &str) {
+        self.screen(|screen| screen.set_settings_entry(screen.get_items().iter().find(|entry| entry.id == app).unwrap_or_default()));
+        self.show_views();
+        self.follow_views();
+    }
+
     fn input(&self, (app, view): Place, id: String, value: Value) {
         self.send(&app, AppCommand::Input { view, id, value });
     }
@@ -328,12 +400,62 @@ impl Apps {
         match question {
             Some(Question::App(app, dialog)) => self.send(&app, AppCommand::Answer { dialog: dialog.id, button: button.to_owned(), text: if button.is_empty() { String::new() } else { text.to_owned() } }),
             Some(Question::Field(place, id, _)) if !button.is_empty() => self.change(place, id, json!(text), |node| node.text = text.to_owned()),
+            Some(Question::Uninstall(app)) if !button.is_empty() && button != KEEP => self.send(&app, AppCommand::Uninstall),
+            Some(Question::DataFolder) if !button.is_empty() => self.state.borrow_mut().questions.push_front(Question::MoveData(text.to_owned())),
+            Some(Question::MoveData(folder)) if !button.is_empty() && button != KEEP => {
+                let asked = self.daemon.send(&Request::MoveData { folder });
+                if let Some(ui) = self.ui.upgrade() {
+                    ui.global::<Setup>().set_data_note(if asked { "Moving everything…" } else { "The service rosebush has stopped or is still starting." }.into());
+                }
+            }
             _ => {}
         }
+        self.state.borrow_mut().folder = None;
         self.show_question();
     }
 
+    /// Opens a folder in the panel that asks for a file.
+    fn browse(&self, folder: PathBuf) {
+        let mut state = self.state.borrow_mut();
+        let Some(extensions) = state.questions.front().and_then(Question::files) else { return };
+        let listed = files::list(&folder, extensions);
+        let asks_folder = extensions.is_none();
+        let (rows, note) = match listed {
+            Ok((rows, false)) if rows.is_empty() => (rows, if asks_folder { "No folders in here" } else { "Nothing in here that fits" }.to_owned()),
+            Ok((rows, more)) => (rows, if more { "There is more than fits here".to_owned() } else { String::new() }),
+            Err(error) => (Vec::new(), format!("Rosebush cannot open this folder: {error}")),
+        };
+        let rows = rows.into_iter().map(|row| FileRow {
+            path: folder.join(&row.name).to_string_lossy().as_ref().into(),
+            detail: if row.is_folder { String::new() } else { files::size(row.size) }.into(),
+            name: row.name.into(),
+            is_folder: row.is_folder,
+        });
+        let shared = rosebush_protocol::apps::shared_folder(&rosebush_protocol::data_directory());
+        let places = [(!asks_folder).then_some(("Shared files", shared)), files::home().map(|home| ("Home", home)), Some(("This computer", PathBuf::from("/")))];
+        let places = places.into_iter().flatten().map(|(name, path)| FilePlace { name: name.into(), path: path.to_string_lossy().as_ref().into() });
+        self.screen(|screen| {
+            screen.set_files(ModelRc::new(VecModel::from_iter(rows)));
+            screen.set_files_note(note.into());
+            screen.set_places(ModelRc::new(VecModel::from_iter(places)));
+            screen.set_parent_folder(folder.parent().map(|parent| parent.to_string_lossy().as_ref().into()).unwrap_or_default());
+            screen.set_folder_name(files::short(&folder).into());
+            screen.set_folder(folder.to_string_lossy().as_ref().into());
+        });
+        state.folder = Some(folder);
+    }
+
     fn show_question(&self) {
+        let start = {
+            let state = self.state.borrow();
+            let shared = || rosebush_protocol::apps::shared_folder(&rosebush_protocol::data_directory());
+            state.questions.front().and_then(Question::files).map(|extensions| {
+                state.folder.clone().unwrap_or_else(|| if extensions.is_some() { shared() } else { files::home().unwrap_or_else(|| "/".into()) })
+            })
+        };
+        if let Some(folder) = start {
+            self.browse(folder);
+        }
         let state = self.state.borrow();
         let name = |app: &str| SharedString::from(state.infos.iter().find(|info| info.id == app).map_or("", |info| &info.name));
         let list = |buttons: Vec<String>| ModelRc::new(VecModel::from_iter(buttons.into_iter().map(SharedString::from)));
@@ -351,6 +473,41 @@ impl Apps {
                     label: field.label.into(),
                     value: field.value.into(),
                     password: field.password,
+                    has_time: dialog.time.is_some(),
+                    hour: dialog.time.unwrap_or_default().hour.into(),
+                    minute: dialog.time.unwrap_or_default().minute.into(),
+                    asks_file: dialog.file.is_some(),
+                    asks_folder: false,
+                    alert: dialog.alert,
+                }
+            }
+            Some(Question::Uninstall(app)) => AppDialog {
+                open: true,
+                title: format!("Uninstall {}?", name(app)).into(),
+                text: "Everything that it has saved goes too.".into(),
+                buttons: list(vec!["Uninstall".into(), KEEP.into()]),
+                ..Default::default()
+            },
+            Some(Question::DataFolder) => AppDialog {
+                open: true,
+                title: "Where should Rosebush keep its data?".into(),
+                buttons: list(vec!["Use this folder".into()]),
+                asks_folder: true,
+                ..Default::default()
+            },
+            Some(Question::MoveData(folder)) => {
+                let target = if folder.is_empty() { rosebush_protocol::home_directory() } else { Path::new(folder).join("Rosebush") };
+                AppDialog {
+                    open: true,
+                    title: "Move all data?".into(),
+                    text: format!(
+                        "Everything moves to {}: settings, apps and shared files. Voice, music and apps stop for a moment.{}",
+                        files::short(&target),
+                        if folder.is_empty() { "" } else { "\nIt includes the access token for Home Assistant, so use a disk that stays connected and that only you can get at." }
+                    )
+                    .into(),
+                    buttons: list(vec!["Move".into(), KEEP.into()]),
+                    ..Default::default()
                 }
             }
             Some(Question::Field((app, _), _, field)) => AppDialog {
@@ -385,6 +542,9 @@ impl Apps {
         if view == MAIN_VIEW {
             return (screen.get_current().id == app).then(|| Self::page_size(screen));
         }
+        if view == SETTINGS_VIEW {
+            return (screen.get_settings_entry().id == app).then_some(SETTINGS);
+        }
         let state = self.state.borrow();
         let info = state.infos.iter().find(|info| info.id == *app)?;
         info.widgets.iter().find(|widget| widget.id == *view).map(|widget| (widget_width(widget.size), WIDGET_HEIGHT))
@@ -405,6 +565,13 @@ impl Apps {
                 return false;
             }
             screen.set_screen(content);
+            return true;
+        }
+        if place.1 == SETTINGS_VIEW {
+            if screen.get_settings().app != place.0.as_str() {
+                return false;
+            }
+            screen.set_settings(content);
             return true;
         }
         let widgets = screen.get_widgets();
@@ -434,11 +601,21 @@ impl Apps {
             None => {}
         }
         let Some(root) = state.roots.get(place) else {
-            content.message = if place.1 == MAIN_VIEW { "This app has nothing to show yet." } else { "" }.into();
+            content.message = match place.1.as_str() {
+                MAIN_VIEW => "This app has nothing to show yet.",
+                SETTINGS_VIEW => "Its settings are here while the app runs.",
+                _ => "",
+            }
+            .into();
             return content;
         };
         // A card as the root of a widget is the widget itself.
-        let padding = if place.1 == MAIN_VIEW { PAGE_PADDING } else if root.kind == Kind::Card { 0. } else { WIDGET_PADDING };
+        let padding = match place.1.as_str() {
+            MAIN_VIEW => PAGE_PADDING,
+            SETTINGS_VIEW => SETTINGS_PADDING,
+            _ if root.kind == Kind::Card => 0.,
+            _ => WIDGET_PADDING,
+        };
         let (rows, needed) = layout::arrange(root, width, height, padding, &self.album);
         let nodes = state.nodes.entry(place.clone()).or_default();
         update(nodes, rows);
@@ -446,12 +623,14 @@ impl Apps {
         content
     }
 
-    /// Draws the open app and the widgets anew.
+    /// Draws the open app, its settings and the widgets anew.
     fn show_views(&self) {
         self.screen(|screen| {
             let current = String::from(screen.get_current().id);
             let content = if current.is_empty() { AppView::default() } else { self.content(&(current, MAIN_VIEW.into()), Self::page_size(screen)) };
             screen.set_screen(content);
+            let own_settings = String::from(screen.get_settings_entry().id);
+            screen.set_settings(if own_settings.is_empty() { AppView::default() } else { self.content(&(own_settings, SETTINGS_VIEW.into()), SETTINGS) });
 
             let mut widgets = Vec::new();
             let (mut column, mut row) = (0, 0);
@@ -487,6 +666,10 @@ impl Apps {
         let current = screen.get_current().id;
         if screen.get_on_page() && !current.is_empty() {
             open.insert((current.into(), MAIN_VIEW.into()), Self::page_size(&screen));
+        }
+        let own_settings = screen.get_settings_entry().id;
+        if screen.get_on_settings() && !own_settings.is_empty() {
+            open.insert((own_settings.into(), SETTINGS_VIEW.into()), SETTINGS);
         }
         let before = std::mem::replace(&mut self.state.borrow_mut().open, open.clone());
         for ((app, view), _) in before.iter().filter(|(place, _)| !open.contains_key(*place)) {

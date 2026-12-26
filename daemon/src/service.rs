@@ -1,10 +1,10 @@
 //! Holds the parts together and serves the displays that connect to the socket.
 use crate::apps::{Apps, Message};
 use crate::settings::Settings;
-use crate::sendspin::{Command, Sendspin};
+use crate::sendspin::{self, Sendspin};
 use crate::upload::Upload;
 use crate::voice::{self, AppEntity, AppSound, Dictated, Satellite, Speaker};
-use crate::logging;
+use crate::{logging, relocate};
 use crate::remote::{self, Music, OwnMusic};
 use rosebush_protocol::apps::{AppInfo, DialogRequest, Node};
 use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoicePhase, VoiceState, Volumes, WakeWord, from_line, socket_path, to_line, write_private};
@@ -15,7 +15,9 @@ use std::io::{BufRead, BufReader, Error, ErrorKind, Result, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -90,6 +92,10 @@ impl Displays {
 
 pub struct Service {
     folder: PathBuf,
+    /// Has the sockets.
+    home: PathBuf,
+    /// The data moves only once.
+    moving: AtomicBool,
     settings: Mutex<Settings>,
     satellite: Mutex<Option<Satellite>>,
     sendspin: Mutex<Option<Sendspin>>,
@@ -107,12 +113,17 @@ pub struct Service {
 impl Service {
     /// Starts everything in background threads.
     pub fn start(folder: &Path) -> std::result::Result<Arc<Self>, Box<dyn std::error::Error>> {
-        let listener = listen(&socket_path(folder))?;
+        Self::start_in(folder, folder)
+    }
+
+    /// With the data in another folder than the sockets.
+    pub fn start_in(folder: &Path, home: &Path) -> std::result::Result<Arc<Self>, Box<dyn std::error::Error>> {
+        let listener = listen(&socket_path(home))?;
         let settings = Settings::load(folder).map_err(|error| format!("Could not read the settings: {error}"))?;
         let (lines, log) = mpsc::channel();
         logging::init(&settings.log_level, lines);
-        let (apps, host) = Apps::new(folder).map_err(|error| format!("Could not open the folder of the apps: {error}"))?;
-        let service = Arc::new(Self { folder: folder.to_owned(), settings: Mutex::new(settings), satellite: Mutex::default(), sendspin: Mutex::default(), ducked: Arc::default(), chiming: AtomicBool::default(), upload: Mutex::default(), displays: Mutex::default(), own_music: Mutex::default(), apps });
+        let (apps, host) = Apps::new(folder, home).map_err(|error| format!("Could not open the folder of the apps: {error}"))?;
+        let service = Arc::new(Self { folder: folder.to_owned(), home: home.to_owned(), moving: AtomicBool::default(), settings: Mutex::new(settings), satellite: Mutex::default(), sendspin: Mutex::default(), ducked: Arc::default(), chiming: AtomicBool::default(), upload: Mutex::default(), displays: Mutex::default(), own_music: Mutex::default(), apps });
 
         let logged = service.clone();
         thread::spawn(move || {
@@ -216,7 +227,7 @@ impl Service {
                     None => self.start_voice(&mut satellite),
                 }
                 drop(satellite);
-                self.tell_player(Command::Speaker(self.settings.lock().unwrap().voice.speaker.clone()));
+                self.tell_player(sendspin::Command::Speaker(self.settings.lock().unwrap().voice.speaker.clone()));
             }
             Request::SetPlayer(choices) => self.choose_player(choices),
             Request::SetVolumes(volumes) => self.choose_volumes(volumes),
@@ -228,6 +239,10 @@ impl Service {
             }
             Request::Playback { command } => self.control_playback(command),
             Request::App { app, command } => self.apps.tell(Message::Command(app, command)),
+            Request::MoveData { folder } => {
+                let service = self.clone();
+                thread::spawn(move || service.move_data(&folder));
+            }
             Request::ListDevices => {
                 // In its own thread, because some sound drivers answer slowly.
                 let service = self.clone();
@@ -292,6 +307,46 @@ impl Service {
         })
     }
 
+    /// Everything that uses the files ends first, and the program starts anew with them in their new place.
+    fn move_data(&self, chosen: &str) {
+        if self.moving.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        // On Android this runs inside the app of the display, which cannot start itself again.
+        let target = if cfg!(target_os = "android") { Err("Android decides where apps keep their data".into()) } else { relocate::prepare(&self.folder, &self.home, chosen) };
+        let tell = |problem: String| self.displays.lock().unwrap().send(&Event::DataMoved { problem });
+        let target = match target {
+            Ok(target) => target,
+            Err(problem) => {
+                self.moving.store(false, Ordering::Relaxed);
+                return tell(problem);
+            }
+        };
+        self.stop_apps();
+        let player = self.sendspin.lock().unwrap().take();
+        drop(player);
+        let satellite = self.satellite.lock().unwrap().take();
+        drop(satellite);
+        // Nobody can save them from now on.
+        let _settings = self.settings.lock().unwrap();
+        match relocate::move_data(&self.folder, &self.home, &target) {
+            Ok(()) => {
+                log::info!("The data is in {} now", target.display());
+                tell(String::new());
+            }
+            Err(problem) => {
+                log::error!("{problem}");
+                tell(problem);
+            }
+        }
+        // For the displays to hear of it.
+        thread::sleep(Duration::from_millis(300));
+        let program = std::env::current_exe().map(|program| Command::new(program).args(std::env::args_os().skip(1)).exec());
+        log::error!("Could not start again: {program:?}");
+        // systemd does it.
+        std::process::exit(1);
+    }
+
     // Voice
 
     fn start_voice(self: &Arc<Self>, satellite: &mut Option<Satellite>) {
@@ -323,7 +378,7 @@ impl Service {
     /// Home Assistant changed the wake word or the volume of the music.
     pub(crate) fn keep_voice(&self, wake_word: String, volume: f32) {
         self.change_settings(|settings| (settings.voice.wake_word, settings.voice.media_volume) = (wake_word, volume));
-        self.tell_player(Command::Volume(percent(volume)));
+        self.tell_player(sendspin::Command::Volume(percent(volume)));
     }
 
     pub(crate) fn choose_volumes(self: &Arc<Self>, volumes: Volumes) {
@@ -336,9 +391,9 @@ impl Service {
         });
         self.tell_satellite(|satellite| satellite.change_volumes(share(volumes.assistant), share(volumes.media)));
         if volumes.media != old.0 {
-            self.tell_player(Command::Volume(volumes.media.min(100)));
+            self.tell_player(sendspin::Command::Volume(volumes.media.min(100)));
             // Whoever sets the volume here wants to hear something.
-            self.tell_player(Command::Mute(false));
+            self.tell_player(sendspin::Command::Mute(false));
         }
         if volumes.notification != old.1 {
             self.chime();
@@ -438,7 +493,7 @@ impl Service {
         }
     }
 
-    fn tell_player(&self, command: Command) {
+    fn tell_player(&self, command: sendspin::Command) {
         if let Some(sendspin) = &*self.sendspin.lock().unwrap() {
             sendspin.tell(command);
         }
@@ -448,7 +503,7 @@ impl Service {
         let was_enabled = self.settings.lock().unwrap().sendspin.enabled;
         let delay = choices.delay.min(5000);
         self.change_settings(|settings| (settings.sendspin.enabled, settings.sendspin.delay) = (choices.enabled, delay));
-        self.tell_player(Command::Delay(delay));
+        self.tell_player(sendspin::Command::Delay(delay));
         if choices.enabled && !was_enabled {
             self.start_sendspin();
         } else if !choices.enabled {
@@ -468,7 +523,7 @@ impl Service {
         if self.displays.lock().unwrap().shows_app() {
             self.apps.tell(Message::Playback(command));
         } else {
-            self.tell_player(Command::Playback(command));
+            self.tell_player(sendspin::Command::Playback(command));
         }
     }
 
@@ -507,7 +562,7 @@ impl Service {
     }
 
     pub(crate) fn mute_player(&self, muted: bool) {
-        self.tell_player(Command::Mute(muted));
+        self.tell_player(sendspin::Command::Mute(muted));
     }
 
     pub(crate) fn duck(&self, ducked: bool) {
@@ -595,7 +650,7 @@ impl Service {
 
     pub(crate) fn pause_sendspin(&self) {
         if self.displays.lock().unwrap().sendspin.playing {
-            self.tell_player(Command::Playback(PlaybackCommand::Pause));
+            self.tell_player(sendspin::Command::Playback(PlaybackCommand::Pause));
         }
     }
 
