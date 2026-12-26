@@ -31,6 +31,7 @@ def used(event):
             rosebush.text(refused("set-state", entity="mode", state="Loud")),
             rosebush.text(os.environ["HOME"]),
             rosebush.text(refused("show", root={"type": "image", "src": os.path.join(rosebush.FILES, "shared.png")})),
+            rosebush.text(refused("set-voice-commands", sentences="[Dim]\ndim it")),
         ))
 
 @app.on("entity-command")
@@ -135,6 +136,7 @@ fn an_app_lives_its_whole_life() {
     assert!(said[3].contains("not a state"), "{said:?}");
     assert!(said[4].ends_with("apps/data/dev.example.test"), "{said:?}");
     assert_eq!(said[5], "", "shared files are for everyone");
+    assert!(said[6].contains("permission \"voice-commands\""), "{said:?}");
 
     // Home Assistant changes an entity, and the app confirms.
     let entity = service_entities(&service);
@@ -185,6 +187,48 @@ fn until(what: &str, mut holds: impl FnMut() -> bool) {
         assert!(Instant::now() < patience, "timed out: {what}");
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn an_app_takes_its_voice_commands_from_the_assistant() {
+    const LISTENER: &str = r#"
+import rosebush
+app = rosebush.App()
+
+@app.on("voice-command")
+def said(event):
+    app.show(rosebush.text(f"{event['intent']}: {event['text']} {event['slots']}"))
+
+app.set_voice_commands("[Dim]\ndim [my] $lamp{lamp} to (0..100){level} [percent]", {"lamp": ["desk", "shelf"]}, strip=True)
+try:
+    app.set_voice_commands("[Dim]\ndim (it")
+except rosebush.Refused as error:
+    app.show(rosebush.text(str(error)))
+app.run()
+"#;
+    let folder = temporary("spoken");
+    let mut settings = Settings::default();
+    (settings.voice.enabled, settings.sendspin.enabled, settings.remote.enabled) = (false, false, false);
+    settings.save(&folder).unwrap();
+    let service = Service::start(&folder).unwrap();
+    let mut display = Display::connect(&folder);
+    let partial = folder.join("partial");
+    pack(&partial, &[("manifest.json", &manifest("1.0", r#"["voice-commands"]"#)), ("main.py", LISTENER), ("rosebush.py", SDK), ("icon.png", "x")]);
+    fs::rename(partial, drop_folder(&folder).join("spoken.zip")).unwrap();
+    display.wait_for_status(AppStatus::NeedsReview);
+    display.command(AppCommand::Allow);
+    assert_eq!(display.wait_for_view().text, "Line 2: \")\" is missing");
+
+    // The sentences from before the mistake still count.
+    assert!(service.find_command("Turn on the light.", "").is_none());
+    let command = service.find_command("Hey Jarvis, please dim the desk to 40%.", "Hey Jarvis").unwrap();
+    service.tell_apps(command);
+    assert_eq!(display.wait_for_view().text, "Dim: dim desk to 40 percent {'lamp': 'desk', 'level': 40}");
+
+    display.command(AppCommand::Stop);
+    until("the sentences go with the app", || service.find_command("dim desk to 40", "").is_none());
+    service.stop_apps();
+    fs::remove_dir_all(folder).unwrap();
 }
 
 /// The first app in the documentation.

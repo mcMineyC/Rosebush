@@ -201,6 +201,16 @@ class App:
         """Listens to one sentence and returns it. Empty if nobody said anything."""
         return self.ask("transcribe")["text"]
 
+    def set_voice_commands(self, sentences, slots=None, strip=False):
+        """Takes these sentences from the assistant, in the syntax of Rhasspy, in place of all earlier ones:
+
+            app.set_voice_commands("[Water]\\nwater the $plant{plant}", {"plant": ["basil", "mint"]}, strip=True)
+
+        They arrive as "voice-command" events with "intent", "text", "heard" and "slots". `strip=True` ignores words such as
+        "please" and "the"; a list ignores those in it instead. Raises `Refused` with the line if there is a mistake."""
+        slots = {name: list(values) for name, values in (slots or {}).items()}
+        self.ask("set-voice-commands", sentences=sentences, slots=slots, strip=strip if isinstance(strip, bool) else list(strip))
+
     def notify(self, message, title="", tag=""):
         self.send("notify", title=title, message=message, tag=tag)
 

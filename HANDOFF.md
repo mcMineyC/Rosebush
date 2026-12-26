@@ -27,7 +27,7 @@ the same program. The cause is not known; perhaps its window did not have the fo
 
 ## Left to do
 
-- Try `transcribe` of an app with real speech.
+- Try `transcribe` and the voice commands of an app with real speech.
 - Try moving the data folder on the Pi, to a USB disk, and starting without that disk.
 - Try apps on the Pi: GPIO and USB, and how long the Slint views of apps take to compile.
 

@@ -11,7 +11,7 @@ socket, one JSON object per line, so they can be written in any language.
 - [The manifest](#the-manifest) and [permissions](#permissions)
 - [The connection](#the-connection), [requests](#requests) and [events](#events)
 - [Views from the toolkit](#views-from-the-toolkit) and [views in Slint](#views-in-slint)
-- [Widgets](#widgets), [settings](#settings), [times](#times), [files](#files), [pages for phones](#pages-for-phones), [entities](#entities-in-home-assistant), [hardware](#hardware)
+- [Widgets](#widgets), [settings](#settings), [times](#times), [files](#files), [pages for phones](#pages-for-phones), [entities](#entities-in-home-assistant), [voice commands](#voice-commands), [hardware](#hardware)
 - [Other platforms](#other-platforms), [safety](#safety), [limits](#limits), [finding problems](#finding-problems)
 
 ## Your first app
@@ -79,7 +79,7 @@ Assistant has a new sensor "Counter Count" if the voice satellite is set up.
 works too, as long as `manifest.json` is at the top or in the only folder at the top.
 
 [examples/apps/plant](../examples/apps/plant) is a bigger example. It has a page, a widget from the toolkit, a widget in Slint,
-four entities, a dialog, speech both ways and notifications:
+four entities, voice commands, a dialog, speech both ways and notifications:
 
     scripts/pack_app.py examples/apps/plant ~/.local/share/rosebush/apps/drop/
 
@@ -235,6 +235,7 @@ The person sees them before the app starts. A request without its permission fai
 | `audio` | `play`, `control-playback`, `now-playing`, `speak`, and the sound of [videos](#videos) |
 | `volume` | `set-volumes` |
 | `microphone` | `transcribe` |
+| `voice-commands` | `set-voice-commands` |
 | `notifications` | `notify`, `clear-notification` |
 | `hardware` | Nothing by itself. Tells the person that the app uses USB, GPIO and the like. |
 | `network` | `open-page`. Also tells the person that the app uses the network. |
@@ -363,6 +364,16 @@ Python: `app.speak("The washing is done.")`
 Opens the microphone for one sentence, with the usual listening screen, and has Home Assistant's preferred assistant write it down. The result is
 `{"text": "water the plant"}`, empty if nobody spoke. Fails when someone cancels. Python: `app.transcribe()`
 
+### set-voice-commands
+
+```json
+{"type": "set-voice-commands", "ref": 15, "sentences": "[Water]\nwater the $plant{plant}", "slots": {"plant": ["basil", "mint"]}, "strip": true}
+```
+
+Takes these sentences from the assistant, in place of all earlier ones of the app. `slots` and `strip` can be left out. If there is a mistake, it fails with the
+number of the line, and the earlier ones stay. See [Voice commands](#voice-commands).
+Python: `app.set_voice_commands("[Water]\nwater the $plant{plant}", {"plant": ["basil", "mint"]}, strip=True)`
+
 ### notify
 
 ```json
@@ -488,6 +499,7 @@ All of the app's entities at once. See [Entities](#entities-in-home-assistant). 
 {"type": "volumes", "media": 30, "assistant": 70, "notification": 50}
 {"type": "format", "use-24-hour": true, "week-starts-on-monday": true}
 {"type": "entity-command", "entity": "target", "value": 45}
+{"type": "voice-command", "intent": "Water", "text": "water the basil", "heard": "Please water the basil.", "slots": {"plant": "basil"}}
 {"type": "page-message", "page": 1, "call": 7, "data": {"add": "Milk"}}
 {"type": "page-message", "page": 1, "call": 8, "file": {"name": "cat.png", "path": "/home/pi/.local/share/rosebush/apps/data/dev.example.list/.incoming/5f0c", "size": 48211}}
 {"type": "page-closed", "page": 1}
@@ -506,6 +518,7 @@ All of the app's entities at once. See [Entities](#entities-in-home-assistant). 
 | `volumes` | Someone changed them. |
 | `format` | Someone changed how times are written. See [Times](#times). |
 | `entity-command` | Home Assistant changed an entity. Do it, then confirm with `set-state`. |
+| `voice-command` | Someone said one of the app's sentences to the assistant. See [Voice commands](#voice-commands). |
 | `page-message` | A page for phones sent something, and waits for `answer-page`. |
 | `page-closed` | Nobody has used a page for its `minutes`, so it is gone. |
 | `done`, `failed` | The answers to requests. |
@@ -838,6 +851,73 @@ assistant can use them like all others.
 - Send the list once at the start, always the same. When it changes, Home Assistant has to connect again, and it forgets the settings of entities that are
   missing. While an app is stopped, its entities stay, without a state.
 
+## Voice commands
+
+An app can take sentences from the assistant. When someone has spoken, after the wake word or a tap, Home Assistant writes down what it heard. If that fits a
+sentence of a running app, Rosebush stops Home Assistant there, closes the listening screen and sends the app a `voice-command`. Home Assistant neither acts nor answers, so the app
+should do something that people notice, such as `speak`. Everything else goes to Home Assistant as usual. So do answers to a question that Home Assistant asked.
+
+The app needs the permission `voice-commands`, and sends its sentences with [`set-voice-commands`](#set-voice-commands) every time it starts. They are written
+like the `sentences.ini` of [Rhasspy](https://rhasspy.readthedocs.io/en/latest/training/#sentencesini):
+
+```ini
+[SetLamp]
+# A rule, for use in several sentences.
+where = [the] (desk | (bed side):bedside | $room){lamp}
+turn <where> [lamp] (on | off){state}
+dim <where> [lamp] to (0..100){level} [percent]
+
+[AddItem]
+add *{item} to [my] shopping list
+
+[Cancel]
+(never mind | cancel) <SetLamp.where>
+```
+
+| | |
+| --- | --- |
+| `[Name]` | On a line of its own, begins an intent. The sentences below it, one on each line, all arrive with this name. |
+| `#`, `;` | At the start of a line, a comment. |
+| `[the]` | Can be left out. |
+| `(on \| off)` | One of these. |
+| `(on \| off){state}` | A tag: what was said there becomes `state` in `slots`. It follows a word or a bracket without a space. A tag of a part that was not said is missing. |
+| `[quickly{speed:fast}]` | A tag with a value of its own. |
+| `lights:light`, `(bed side):bedside` | Replaces what was said, in `text` and in tags. `please:` leaves it out, and `:now` adds something that nobody said. |
+| `0..100`, `0..100,5` | A whole number, here also in steps of 5. In a tag, it is a number and not a text. |
+| `$room` | One of the values of `room` in `slots` of the request. The values can use all of this too. |
+| `name = …`, `<name>` | A rule and its use. `<SetLamp.where>` is the rule of another intent. |
+| `*{item}` | Any words, at least one, as they were said. Rhasspy does not have this. |
+
+Capitals, punctuation and apostrophes do not matter. `%` is the word "percent", and `°` is "degrees". Numbers fit as digits and as English words. Rhasspy's converters, such as `!upper`, do not exist.
+
+The whole sentence has to fit. The end of the wake word before it never matters. What else does not matter is up to `strip`:
+
+- `false`, which is usual: nothing.
+- `true`: a, an, the, please, kindly, can you, could you, would you, will you, thank you, thanks, hey, okay, um, uh and er, anywhere in the sentence.
+- A list such as `["bitte", "right now"]`: these words and phrases instead.
+
+Stripped words are also missing in `text` and at both ends of `*`, but not in `heard`. A sentence can still contain them, and then they are kept where it does. With `true`,
+"Hey Jarvis, could you please add the oat milk to my shopping list?" arrives as
+
+```json
+{"type": "voice-command", "intent": "AddItem", "text": "add oat milk to my shopping list", "heard": "could you please add the oat milk to my shopping list?", "slots": {"item": "oat milk"}}
+```
+
+In Python:
+
+```python
+@app.on("voice-command")
+def said(event):
+    if event["intent"] == "AddItem":
+        items.append(event["slots"]["item"])
+        app.speak(f"Added {event['slots']['item']}.")
+```
+
+- If several sentences fit, the one with the fewest words in `*` wins, then the one with the fewest stripped words, then the app whose `id` comes first in the alphabet.
+- "Next" and "previous" skip the track first, if there is one.
+- A sentence needs at least one word that has to be said. Keep it specific all the same: `turn *{what} on` takes the lights away from Home Assistant.
+- The sentences are gone when the last connection of the app ends. Then Home Assistant gets them again.
+
 ## Hardware
 
 An app is a normal program of the user that runs the service, so it opens devices like any other program: `/dev/gpiochip0`, `/dev/i2c-1`,
@@ -906,6 +986,7 @@ other users of the computer cannot connect, dialogs carry the name of the app, a
 | One message | 4 MiB |
 | Waiting messages | 512 |
 | Entities | 100 |
+| Voice commands | 10 000 parts in all sentences of an app, with everything that rules and slots add. 50 words spoken |
 | Sound, cover | 64 MiB, 8 MiB |
 | Videos | 4 playing at a time |
 | Dialog | one at a time, 3 buttons |
@@ -922,6 +1003,7 @@ other users of the computer cannot connect, dialogs carry the name of the app, a
 | It says | Because |
 | --- | --- |
 | "The manifest does not ask for the permission …" | Add it to `permissions` and drop the app again. Someone has to allow it. |
+| A voice command goes to Home Assistant | The log says "The voice command … is for …" when one fits. Otherwise compare the sentence with what the screen shows as heard. |
 | "Turn on the voice satellite …" | Sound, speech and entities need Settings, Voice. |
 | "Home Assistant is not set up" | Settings, Network has no address or token. |
 | "There is no picture or video …" | `src` is not in the app's folder or data folder. The rest of the view is shown. |

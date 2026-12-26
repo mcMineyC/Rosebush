@@ -780,6 +780,15 @@ impl Service {
         self.apps.tell(Message::Entity(key, value));
     }
 
+    /// What to tell the apps if this is a voice command for one of them.
+    pub(crate) fn find_command(&self, text: &str, phrase: &str) -> Option<Message> {
+        self.apps.find_command(text, phrase)
+    }
+
+    pub(crate) fn tell_apps(&self, message: Message) {
+        self.apps.tell(message);
+    }
+
     /// Whether an app may use the voice now. It never interrupts a conversation.
     pub(crate) fn can_talk(&self) -> std::result::Result<(), String> {
         if self.satellite.lock().unwrap().is_none() {

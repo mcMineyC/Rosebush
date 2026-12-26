@@ -44,6 +44,8 @@ pub enum Permission {
     Volume,
     /// Hear someone speak, and only after asking on the screen.
     Microphone,
+    /// Get what someone tells the assistant if it fits one of the app's sentences. Home Assistant does not act on it then.
+    VoiceCommands,
     Notifications,
     /// Use USB, GPIO, I2C, SPI and serial ports. Rosebush only tells the person about it: programs open those by themselves.
     Hardware,
@@ -60,6 +62,7 @@ impl Permission {
             Self::Audio => "Play sound and speak",
             Self::Volume => "Change the volume",
             Self::Microphone => "Listen when it asks you to speak",
+            Self::VoiceCommands => "Answer voice commands in place of Home Assistant",
             Self::Notifications => "Send notifications",
             Self::Hardware => "Use USB, GPIO and other hardware",
             Self::Network => "Use the network",
@@ -410,6 +413,9 @@ pub enum AppRequest {
     Speak { text: String },
     /// Listens to one sentence. Answered with its text.
     Transcribe,
+    /// Sentences that are for this app when someone says them to the assistant, in the syntax of Rhasspy. Takes the place of
+    /// earlier ones, and lasts as long as the app is connected. `slots` has the values for names such as "$room".
+    SetVoiceCommands { sentences: String, #[serde(default)] slots: BTreeMap<String, Vec<String>>, #[serde(default)] strip: Strip },
     Notify { #[serde(default)] title: String, message: String, #[serde(default)] tag: String },
     ClearNotification { tag: String },
     /// Asks something. Answered with the button, and the text if there is a field.
@@ -428,6 +434,22 @@ pub enum AppRequest {
     /// All entities at once. Those of an earlier list that are missing disappear from Home Assistant.
     SetEntities { entities: Vec<Entity> },
     SetState { entity: String, state: Value },
+}
+
+/// Which words of a voice command do not matter, wherever they are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Strip {
+    /// None, or the usual ones such as "please" and "the".
+    Usual(bool),
+    /// These words and phrases.
+    Words(Vec<String>),
+}
+
+impl Default for Strip {
+    fn default() -> Self {
+        Self::Usual(false)
+    }
 }
 
 fn main_view() -> String {
@@ -530,6 +552,9 @@ pub enum AppEvent {
     Format(Format),
     /// Home Assistant changed one of the app's entities. Confirm with `SetState`.
     EntityCommand { entity: String, value: Value },
+    /// Someone said one of the sentences from `SetVoiceCommands`. `text` is what is left after replacing and stripping,
+    /// `heard` is what was said, and `slots` has the values of the tags.
+    VoiceCommand { intent: String, text: String, heard: String, slots: serde_json::Map<String, Value> },
     /// A browser sent something to one of the app's pages, and waits for `AnswerPage`.
     PageMessage { page: u64, call: u64, #[serde(default)] data: Value, #[serde(default)] file: Option<PageFile> },
     /// Nobody has used this page for a while.

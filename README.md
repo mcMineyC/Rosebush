@@ -87,6 +87,7 @@ setting as "Assistant" on the ESPHome device's page.
 
 Say only "next" or "previous", with or without "song" or "track", to skip a track of the player shown on the Media page.
 Rosebush does this itself once Home Assistant has recognized the words, so do not expose this display's media players to Assist for it.
+Apps can take sentences of their own in the same way, if you allow them to. See [Voice commands](docs/apps.md#voice-commands).
 
 Wake words are detected on the device; sound goes to Home Assistant only after one, or after a tap.
 Replies, announcements, timers, follow-up questions and a media player work too. There is no echo

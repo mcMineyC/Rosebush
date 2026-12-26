@@ -104,6 +104,7 @@ def used(event):
         change("target", round(value))
     elif part in ("mode", "name"):
         change(part, value)
+        listen_for_commands()
     elif part == "note":
         note = app.transcribe()
         if note and app.dialog("Keep this note?", note, ["Keep", "Drop"]) == "Keep":
@@ -120,6 +121,38 @@ def commanded(event):
         change("target", round(event["value"]))
     elif event["entity"] == "mode":
         change("mode", event["value"])
+
+
+def listen_for_commands():
+    """The name of the plant is part of the sentences, so they change with it."""
+    app.set_voice_commands("""
+        [Water]
+        (water | start watering) <which>
+        which = [my | the] ($name | plant | plants)
+        [Stop]
+        stop watering [<Water.which>]
+        [Moisture]
+        how (is | wet is | dry is) <Water.which> [doing]
+        [Target]
+        keep <Water.which> above (5..95){target} [percent]
+        [Note]
+        note for <Water.which> *{note}
+    """, {"name": ["".join(letter if letter.isalnum() else " " for letter in settings["name"])]}, strip=True)
+
+
+@app.on("voice-command")
+def told(event):
+    if event["intent"] == "Water":
+        water(True)
+        app.speak(f"Watering {settings['name']}.")
+    elif event["intent"] == "Stop":
+        water(False)
+    elif event["intent"] == "Moisture":
+        app.speak(f"{settings['name']} is at {round(plant.moisture)} percent.")
+    elif event["intent"] == "Target":
+        change("target", event["slots"]["target"])
+    elif event["intent"] == "Note":
+        change("note", event["slots"]["note"])
 
 
 def watch():
@@ -151,5 +184,6 @@ app.set_entities(
     entity("number", "target", "Target", unit="%", min=5, max=95),
     entity("select", "mode", "Mode", options=MODES),
 )
+listen_for_commands()
 threading.Thread(target=watch, daemon=True).start()
 app.run()

@@ -3,6 +3,7 @@
 mod home;
 mod package;
 mod process;
+mod sentences;
 
 use crate::Service;
 use crate::pages::{Content, Page, Plan, Sent};
@@ -10,6 +11,7 @@ use crate::voice::{self, AppEntity, AppSound};
 use home::{Access, Watch};
 use package::Folders;
 use process::{Process, Surroundings};
+use sentences::Commands;
 use rosebush_protocol::apps::{API, AppCommand, AppEvent, AppInfo, AppRequest, AppStatus, Control, DialogRequest, Entity, EntityKind, Format, Kind, MAIN_VIEW, Manifest, Node, PageFile, PageRequest, Permission, PlayingState, SETTINGS_VIEW, Track, is_video_address, socket_path};
 use rosebush_protocol::{PlaybackCommand, PlaybackState, Volumes, to_line, write_private};
 use serde::{Deserialize, Serialize};
@@ -67,6 +69,8 @@ pub enum Message {
     /// Other music has started.
     Outplayed,
     Entity(u32, Value),
+    /// Someone said a sentence of this app's.
+    Spoken(String, sentences::Command),
     Volumes(Volumes),
     Stop(Sender<()>),
 }
@@ -177,6 +181,8 @@ pub struct Apps {
     sender: Sender<Message>,
     /// For a voice satellite that starts later.
     entities: Arc<Mutex<Vec<AppEntity>>>,
+    /// The voice satellite has to know at once whether a sentence is for an app.
+    commands: Arc<Mutex<BTreeMap<String, Commands>>>,
 }
 
 impl Apps {
@@ -185,6 +191,7 @@ impl Apps {
         let folders = Folders::new(data)?;
         let (sender, receiver) = mpsc::channel();
         let entities = Arc::new(Mutex::new(Vec::new()));
+        let commands = Arc::new(Mutex::new(BTreeMap::new()));
         let choices: BTreeMap<String, Choices> = match fs::read(folders.settings()) {
             Ok(contents) => serde_json::from_slice(&contents).unwrap_or_else(|error| {
                 log::error!("Could not read what was decided about the apps: {error}");
@@ -199,6 +206,7 @@ impl Apps {
             sender: sender.clone(),
             receiver,
             entities: entities.clone(),
+            commands: commands.clone(),
             choices,
             apps: BTreeMap::new(),
             links: HashMap::new(),
@@ -224,7 +232,7 @@ impl Apps {
             host.add(manifest);
         }
         *entities.lock().unwrap() = host.all_entities();
-        Ok((Self { sender, entities }, host))
+        Ok((Self { sender, entities, commands }, host))
     }
 
     pub fn tell(&self, message: Message) {
@@ -233,6 +241,13 @@ impl Apps {
 
     pub fn entities(&self) -> Vec<AppEntity> {
         self.entities.lock().unwrap().clone()
+    }
+
+    /// The message for the app whose voice command this is. `phrase` is the wake word before it, if there was one.
+    pub fn find_command(&self, text: &str, phrase: &str) -> Option<Message> {
+        let (app, command) = sentences::find(self.commands.lock().unwrap().iter(), text, phrase)?;
+        log::info!("The voice command {} is for {app}", command.intent);
+        Some(Message::Spoken(app, command))
     }
 
     /// Ends all programs of the apps.
@@ -251,6 +266,7 @@ pub struct Host {
     sender: Sender<Message>,
     receiver: Receiver<Message>,
     entities: Arc<Mutex<Vec<AppEntity>>>,
+    commands: Arc<Mutex<BTreeMap<String, Commands>>>,
     choices: BTreeMap<String, Choices>,
     apps: BTreeMap<String, App>,
     links: HashMap<usize, (String, Link)>,
@@ -465,6 +481,7 @@ impl Host {
     fn forget(&mut self, service: &Service, id: &str) {
         let Some(app) = self.apps.get_mut(id) else { return };
         app.watches.clear();
+        self.commands.lock().unwrap().remove(id);
         for view in std::mem::take(&mut app.views) {
             service.show_app_view(id.to_owned(), view, None);
         }
@@ -606,6 +623,7 @@ impl Host {
                     self.send(&app, &AppEvent::EntityCommand { entity, value });
                 }
             }
+            Message::Spoken(app, command) => self.send(&app, &AppEvent::VoiceCommand { intent: command.intent, text: command.text, heard: command.heard, slots: command.slots }),
             Message::Volumes(volumes) => {
                 if self.volumes != volumes {
                     self.volumes = volumes;
@@ -672,6 +690,7 @@ impl Host {
             AppRequest::Play { .. } | AppRequest::ControlPlayback { .. } | AppRequest::NowPlaying { .. } | AppRequest::Speak { .. } => Permission::Audio,
             AppRequest::SetVolumes { .. } => Permission::Volume,
             AppRequest::Transcribe => Permission::Microphone,
+            AppRequest::SetVoiceCommands { .. } => Permission::VoiceCommands,
             AppRequest::Notify { .. } | AppRequest::ClearNotification { .. } => Permission::Notifications,
             AppRequest::OpenPage(_) => Permission::Network,
             // Only those who opened one have its number.
@@ -779,6 +798,10 @@ impl Host {
                 log::info!("{} listens", known.manifest.name);
                 thread::spawn(move || link.answer(&reference, access.transcribe(|| service.dictate()).map(|text| json!({"text": text}))));
                 return Ok(None);
+            }
+            AppRequest::SetVoiceCommands { sentences, slots, strip } => {
+                let commands = Commands::new(&sentences, &slots, &strip)?;
+                self.commands.lock().unwrap().insert(app.to_owned(), commands);
             }
             AppRequest::Notify { title, message, tag } => {
                 if message.trim().is_empty() {

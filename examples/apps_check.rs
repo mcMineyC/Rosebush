@@ -210,6 +210,32 @@ fn main() {
         phase("listening"),
         after(300, |ui| tap(ui, 960., 48.)),
         phase(""),
+        // A sentence of the app's never gets further in Home Assistant than its recognition, and the app can answer at once.
+        act(|ui| ui.global::<Voice>().invoke_tapped()),
+        phase("listening"),
+        expect("a conversation", json!({"event": "start"})),
+        send("hear Could you please water my basil 2?"),
+        expect("the request is cancelled", json!({"event": "stop", "aborted": true})),
+        send("end"),
+        // The plant stops it by itself when the soil is wet, perhaps before anyone sees it on the screen.
+        expect("the pump in Home Assistant", json!({"event": "state", "entity": "dev_rosebush_plant_pump", "state": true})),
+        phase("speaking"),
+        phase(""),
+        {
+            let home = home.clone();
+            act(move |_| assert!(home.take_calls().iter().any(|(name, data)| name == "tts" && data["message"] == "Watering Basil 2.")))
+        },
+        send("switch dev_rosebush_plant_pump off"),
+        until("the pump on the screen", |ui| !node(ui, "water").on),
+        // Everything else is for Home Assistant.
+        act(|ui| ui.global::<Voice>().invoke_tapped()),
+        phase("listening"),
+        expect("a conversation", json!({"event": "start"})),
+        send("hear Water the lawn."),
+        phase("thinking"),
+        act(|ui| assert!(!node(ui, "water").on)),
+        send("end"),
+        phase(""),
         // The whole screen.
         act(|ui| tap(ui, 924., 116.)),
         until("room", |ui| ui.global::<Apps>().get_full_screen()),

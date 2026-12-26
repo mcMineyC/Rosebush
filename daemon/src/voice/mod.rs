@@ -935,6 +935,14 @@ impl Engine {
                     self.abort_run();
                     return self.go_idle();
                 }
+                if !self.answering
+                    && let Some(command) = self.service.find_command(&self.heard, self.phrase)
+                {
+                    self.abort_run();
+                    self.go_idle();
+                    // Only now, because an app cannot speak during a conversation.
+                    return self.service.tell_apps(command);
+                }
                 if self.phase == Phase::Listening { self.set_phase(Phase::Thinking) } else { self.show() }
             }
             // The end of understanding.
