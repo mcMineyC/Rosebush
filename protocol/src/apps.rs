@@ -288,6 +288,8 @@ pub enum Kind {
     LevelTile,
     ListItem,
     Progress,
+    /// Shows `text`, such as an address, for the camera of a phone.
+    QrCode,
     /// Plays the film in `src`.
     Video,
 }
@@ -414,7 +416,15 @@ pub enum AppRequest {
     /// With `time`, it asks for a time, on the face of a clock, and the text is like "07:05".
     /// With `file`, it asks for a file on this computer, and the text is its whole path.
     /// With `alert`, it fills the screen, comes before all other questions, and only its buttons close it.
-    Dialog { title: String, #[serde(default)] text: String, #[serde(default)] buttons: Vec<String>, field: Option<Field>, time: Option<DayTime>, file: Option<FileFilter>, #[serde(default)] alert: bool },
+    /// With `qr`, it shows this text or address as a QR code.
+    Dialog { title: String, #[serde(default)] text: String, #[serde(default)] buttons: Vec<String>, field: Option<Field>, time: Option<DayTime>, file: Option<FileFilter>, #[serde(default)] alert: bool, #[serde(default)] qr: String },
+    /// Closes the app's dialog, as if someone had done it.
+    CloseDialog,
+    /// Opens a page for browsers in the same network. Answered with its number and address, which belongs into a QR code.
+    OpenPage(PageRequest),
+    ClosePage { page: u64 },
+    /// What the browser gets for an `AppEvent::PageMessage`: `result`, or `error` if there is one.
+    AnswerPage { call: u64, #[serde(default)] result: Value, #[serde(default)] error: String },
     /// All entities at once. Those of an earlier list that are missing disappear from Home Assistant.
     SetEntities { entities: Vec<Entity> },
     SetState { entity: String, state: Value },
@@ -430,6 +440,36 @@ pub struct Field {
     pub label: String,
     pub value: String,
     pub password: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageRequest {
+    /// An HTML file of the app's. If it is in a folder of its own, the browser gets the other files there too.
+    /// Without one, Rosebush's own page asks for a file, with the title, text and extensions from here.
+    pub source: String,
+    pub title: String,
+    pub text: String,
+    /// What the names of the files end in, such as "mp3". Empty for all files.
+    pub extensions: Vec<String>,
+    /// It closes when nobody has used it for this long.
+    pub minutes: u32,
+}
+
+impl Default for PageRequest {
+    fn default() -> Self {
+        Self { source: String::new(), title: "Send a file".into(), text: String::new(), extensions: Vec::new(), minutes: 10 }
+    }
+}
+
+/// A file from a browser.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PageFile {
+    /// As the browser calls it, but without folders.
+    pub name: String,
+    /// Where it is until the app has answered. The app moves or copies it if it wants to keep it.
+    pub path: String,
+    pub size: u64,
 }
 
 /// Which files someone can choose.
@@ -490,6 +530,10 @@ pub enum AppEvent {
     Format(Format),
     /// Home Assistant changed one of the app's entities. Confirm with `SetState`.
     EntityCommand { entity: String, value: Value },
+    /// A browser sent something to one of the app's pages, and waits for `AnswerPage`.
+    PageMessage { page: u64, call: u64, #[serde(default)] data: Value, #[serde(default)] file: Option<PageFile> },
+    /// Nobody has used this page for a while.
+    PageClosed { page: u64 },
     /// The request with this "ref" is done.
     Done { #[serde(rename = "ref")] reference: Value, result: Value },
     /// It did not work, or made no sense.
@@ -569,6 +613,8 @@ pub struct DialogRequest {
     pub file: Option<FileFilter>,
     #[serde(default)]
     pub alert: bool,
+    #[serde(default)]
+    pub qr: String,
 }
 
 #[cfg(test)]

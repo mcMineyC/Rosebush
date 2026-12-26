@@ -259,16 +259,19 @@ export global Sounds {
     in-out property <float> media: 70;
     in-out property <float> assistant: 70;
     in-out property <float> notification: 70;
-    // The name of the uploaded sound, or empty for the built-in one.
+    // The name of the chosen sound, or empty for the built-in one.
     in-out property <string> own-sound;
 
     // The page where a phone can upload a sound. The address is empty while it is closed.
+    // The problem can also be about a file that someone chose here.
     in-out property <string> upload-address;
     in-out property <string> upload-problem;
     in-out property <image> code;
 
     callback changed-volume();
     callback upload(bool);
+    // Asks for a file on this computer.
+    callback choose-file();
     callback reset-sound();
 }
 
@@ -474,6 +477,8 @@ export struct AppDialog {
     asks-file: bool, asks-folder: bool,
     // Fills the screen.
     alert: bool,
+    // A QR code and what is in it.
+    code: image, code-text: string,
 }
 
 export struct FileRow { name: string, path: string, is-folder: bool, detail: string }

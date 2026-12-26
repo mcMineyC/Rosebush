@@ -3,6 +3,7 @@
 //! It works without the display, which connects through a unix socket.
 mod apps;
 mod logging;
+mod pages;
 mod artwork;
 mod film;
 mod relocate;
@@ -10,7 +11,6 @@ mod remote;
 mod sendspin;
 mod service;
 pub mod settings;
-mod upload;
 mod voice;
 
 pub use service::Service;

@@ -2,11 +2,11 @@
 //! `rosebush` runs them, and this draws what they show.
 use crate::daemon::Daemon;
 use crate::embed::{self, Frame, Look, Properties};
-use crate::files;
+use crate::{files, qr};
 use crate::layout::{self, Pictures};
 use crate::video::Videos;
-use crate::{AppDialog, AppEntry, AppNode, AppView, AppWidget, Apps as Screen, FilePlace, FileRow, MainWindow, ReturnPlace, Setup};
-use rosebush_protocol::Request;
+use crate::{AppDialog, AppEntry, AppNode, AppView, AppWidget, Apps as Screen, FilePlace, FileRow, MainWindow, ReturnPlace, Setup, Sounds};
+use rosebush_protocol::{Request, SOUND_EXTENSIONS};
 use rosebush_protocol::apps::{AppCommand, AppInfo, AppStatus, DialogRequest, Field, Kind, MAIN_VIEW, Node, SETTINGS_VIEW, SlintView, WidgetSize};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, VecModel};
@@ -49,6 +49,8 @@ enum Question {
     Field(Place, String, Field),
     /// Whether to uninstall this app.
     Uninstall(String),
+    /// Which file should be the notification sound.
+    Sound,
     /// Where Rosebush should keep its data.
     DataFolder,
     /// Whether to move the data into this folder, or back to the usual one if it is empty.
@@ -57,9 +59,10 @@ enum Question {
 
 impl Question {
     /// Which files it asks for: `None` if it asks for something else, and `Some(None)` for a folder.
-    fn files(&self) -> Option<Option<&[String]>> {
+    fn files(&self) -> Option<Option<Vec<String>>> {
         match self {
-            Self::App(_, DialogRequest { file: Some(filter), .. }) => Some(Some(&filter.extensions)),
+            Self::App(_, DialogRequest { file: Some(filter), .. }) => Some(Some(filter.extensions.clone())),
+            Self::Sound => Some(Some(SOUND_EXTENSIONS.map(str::to_owned).to_vec())),
             Self::DataFolder => Some(None),
             _ => None,
         }
@@ -187,6 +190,7 @@ impl Apps {
                 }
             }
         };
+        ui.global::<Sounds>().on_choose_file(ask(|| Question::Sound));
         setup.on_choose_data_folder(ask(|| Question::DataFolder));
         setup.on_reset_data_folder(ask(|| Question::MoveData(String::new())));
         on!(on_tapped, |apps, app, view, id| apps.input((app.into(), view.into()), id.into(), Value::Null));
@@ -438,6 +442,12 @@ impl Apps {
             Some(Question::App(app, dialog)) => self.send(&app, AppCommand::Answer { dialog: dialog.id, button: button.to_owned(), text: if button.is_empty() { String::new() } else { text.to_owned() } }),
             Some(Question::Field(place, id, _)) if !button.is_empty() => self.change(place, id, json!(text), |node| node.text = text.to_owned()),
             Some(Question::Uninstall(app)) if !button.is_empty() && button != KEEP => self.send(&app, AppCommand::Uninstall),
+            Some(Question::Sound) if !button.is_empty() => {
+                let asked = self.daemon.send(&Request::ChooseSound { path: text.to_owned() });
+                if let Some(ui) = self.ui.upgrade() {
+                    ui.global::<Sounds>().set_upload_problem(if asked { "" } else { "The service rosebush has stopped or is still starting." }.into());
+                }
+            }
             Some(Question::DataFolder) if !button.is_empty() => self.state.borrow_mut().questions.push_front(Question::MoveData(text.to_owned())),
             Some(Question::MoveData(folder)) if !button.is_empty() && button != KEEP => {
                 let asked = self.daemon.send(&Request::MoveData { folder });
@@ -455,7 +465,7 @@ impl Apps {
     fn browse(&self, folder: PathBuf) {
         let mut state = self.state.borrow_mut();
         let Some(extensions) = state.questions.front().and_then(Question::files) else { return };
-        let listed = files::list(&folder, extensions);
+        let listed = files::list(&folder, extensions.as_deref());
         let asks_folder = extensions.is_none();
         let (rows, note) = match listed {
             Ok((rows, false)) if rows.is_empty() => (rows, if asks_folder { "No folders in here" } else { "Nothing in here that fits" }.to_owned()),
@@ -516,6 +526,8 @@ impl Apps {
                     asks_file: dialog.file.is_some(),
                     asks_folder: false,
                     alert: dialog.alert,
+                    code: qr::code(&dialog.qr).unwrap_or_default(),
+                    code_text: dialog.qr.as_str().into(),
                 }
             }
             Some(Question::Uninstall(app)) => AppDialog {
@@ -525,6 +537,7 @@ impl Apps {
                 buttons: list(vec!["Uninstall".into(), KEEP.into()]),
                 ..Default::default()
             },
+            Some(Question::Sound) => AppDialog { open: true, title: "Notification sound".into(), buttons: list(vec!["Use this sound".into()]), asks_file: true, ..Default::default() },
             Some(Question::DataFolder) => AppDialog {
                 open: true,
                 title: "Where should Rosebush keep its data?".into(),

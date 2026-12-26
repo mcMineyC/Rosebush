@@ -51,9 +51,9 @@ fn upload(name: &'static str, sound: &'static str) -> Step {
         let file = std::env::temp_dir().join(format!("{}-{name}", std::process::id()));
         let made = std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", sound, "-t", "3"]).arg(&file).status();
         assert!(made.unwrap().success());
-        let address = format!("{}?name={name}", ui.global::<Sounds>().get_upload_address());
+        let address = format!("{}file?name={name}", ui.global::<Sounds>().get_upload_address());
         let answer = reqwest::blocking::Client::new().post(address).body(std::fs::read(&file).unwrap()).send().unwrap();
-        assert_eq!((answer.status().as_u16(), answer.text().unwrap().as_str()), (200, "Saved"));
+        assert_eq!((answer.status().as_u16(), answer.text().unwrap().as_str()), (200, "null"));
         std::fs::remove_file(file).unwrap();
     })
 }
@@ -194,6 +194,7 @@ fn main() {
         act(|ui| tap(ui, 196., 226.)),
         to_the_end(),
         after(700, |ui| tap(ui, 700., 179.)),
+        after(700, |ui| tap(ui, 700., 280.)),
         until("the upload page", |ui| ui.global::<Sounds>().get_upload_address() != ""),
         shot("sendspin-00-qr-code"),
         upload("silence.m4a", "anullsrc=r=44100:cl=stereo"),

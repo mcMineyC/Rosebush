@@ -1,0 +1,14 @@
+/* The look of Rosebush's pages for phones. Plain HTML is enough: <main>, headings, buttons and fields. */
+:root { color-scheme: light dark; --back: #fef7ff; --card: #ece6f0; --text: #1d1b20; --main: #6750a4; --on-main: #fff; }
+@media (prefers-color-scheme: dark) { :root { --back: #141218; --card: #2b2930; --text: #e6e0e9; --main: #d0bcff; --on-main: #381e72; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 32px 20px; font: 17px/1.5 system-ui, sans-serif; background: var(--back); color: var(--text); }
+main { max-width: 420px; margin: auto; }
+h1 { font-size: 26px; font-weight: 500; margin: 0 0 8px; }
+button { width: 100%; padding: 16px; border: 0; border-radius: 28px; font: inherit; font-weight: 500; background: var(--main); color: var(--on-main); }
+button:disabled { opacity: .4; }
+input, textarea, select { width: 100%; margin: 8px 0 16px; padding: 14px 16px; border: 0; border-radius: 16px; font: inherit; background: var(--card); color: inherit; }
+input[type=checkbox], input[type=radio] { width: auto; margin: 0 8px 0 0; }
+:focus-visible { outline: 3px solid var(--main); }
+img { max-width: 100%; }
+.card { margin: 16px 0; padding: 20px; border-radius: 28px; background: var(--card); overflow-wrap: anywhere; }

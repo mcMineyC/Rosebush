@@ -13,6 +13,7 @@ pub mod model;
 pub mod notifications;
 pub mod planner;
 pub mod presets;
+mod qr;
 pub mod settings;
 pub mod sync;
 pub mod theme;

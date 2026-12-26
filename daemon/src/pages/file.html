@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<link rel="stylesheet" href="rosebush.css">
+<style>
+  label { display: block; margin: 24px 0; padding: 40px 20px; border-radius: 28px; background: var(--card); text-align: center; overflow-wrap: anywhere; }
+  label:focus-within { outline: 3px solid var(--main); }
+  label input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  audio, img { width: 100%; margin-bottom: 24px; border-radius: 28px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>{title}</h1>
+  <p>{text}</p>
+  <form>
+    <label><input type="file" accept="{accept}" data-max="{max}"><span>Tap to choose a file</span></label>
+    <audio controls hidden></audio>
+    <img alt="" hidden>
+    <button disabled>Send</button>
+  </form>
+  <p role="status"></p>
+</main>
+<script src="rosebush.js"></script>
+<script>
+  const [form, input, name, player, picture, button, status] =
+    ["form", "input", "label span", "audio", "img", "button", "[role=status]"].map((one) => document.querySelector(one));
+  const max = Number(input.dataset.max);
+  input.onchange = () => {
+    const file = input.files[0];
+    const large = file && file.size > max;
+    name.textContent = file ? file.name : "Tap to choose a file";
+    status.textContent = large ? `This file is larger than ${Math.floor(max / 1024 / 1024)} MB.` : "";
+    button.disabled = !file || large;
+    for (const [element, kind] of [[player, "audio/"], [picture, "image/"]]) {
+      element.hidden = !file || !file.type.startsWith(kind);
+      if (!element.hidden) element.src = URL.createObjectURL(file);
+    }
+  };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    button.disabled = true;
+    status.textContent = "Sending…";
+    try {
+      await Rosebush.sendFile(input.files[0]);
+      player.pause();
+      form.hidden = true;
+      status.textContent = "Done. You can close this page.";
+    } catch (error) {
+      status.textContent = error.message;
+      button.disabled = false;
+    }
+  };
+</script>
+</body>
+</html>

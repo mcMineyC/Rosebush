@@ -3,12 +3,12 @@ use crate::apps::{Apps, Message};
 use crate::film;
 use crate::settings::Settings;
 use crate::sendspin::{self, Sendspin};
-use crate::upload::Upload;
+use crate::pages::{Content, Page, Pages, Plan, Sent};
 use crate::voice::{self, AppEntity, AppSound, Dictated, Satellite, Speaker};
 use crate::{logging, relocate};
 use crate::remote::{self, Music, OwnMusic};
 use rosebush_protocol::apps::{AppInfo, DialogRequest, Node};
-use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoicePhase, VoiceState, Volumes, WakeWord, film_socket_path, from_line, socket_path, to_line, write_private};
+use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoicePhase, VoiceState, Volumes, WakeWord, SOUND_EXTENSIONS, film_socket_path, from_line, socket_path, to_line, write_private};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, DirBuilder};
@@ -30,6 +30,9 @@ const BACKLOG: usize = 512;
 const KEPT_LINES: usize = 100;
 /// The uploaded notification sound, in the data folder.
 const SOUND_FILE: &str = "notification-sound";
+const MAX_SOUND_BYTES: u64 = 10 * 1024 * 1024;
+/// The page for a sound closes when nobody has used it for this long.
+const UPLOAD_PATIENCE: Duration = Duration::from_secs(10 * 60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Connected displays, and what a new one needs to know. Nothing may log while this is locked.
@@ -104,7 +107,10 @@ pub struct Service {
     ducked: Arc<AtomicBool>,
     /// A notification sound plays without the satellite.
     chiming: AtomicBool,
-    upload: Mutex<Option<Upload>>,
+    /// For the browsers of phones.
+    pages: Pages,
+    /// The page that takes a notification sound.
+    upload: Mutex<Option<Page>>,
     displays: Mutex<Displays>,
     /// What Home Assistant plays here by its address.
     own_music: Mutex<Option<OwnMusic>>,
@@ -127,7 +133,8 @@ impl Service {
         let (lines, log) = mpsc::channel();
         logging::init(&settings.log_level, lines);
         let (apps, host) = Apps::new(folder, home).map_err(|error| format!("Could not open the folder of the apps: {error}"))?;
-        let service = Arc::new(Self { folder: folder.to_owned(), home: home.to_owned(), moving: AtomicBool::default(), settings: Mutex::new(settings), satellite: Mutex::default(), sendspin: Mutex::default(), ducked: Arc::default(), chiming: AtomicBool::default(), upload: Mutex::default(), displays: Mutex::default(), own_music: Mutex::default(), films: Mutex::default(), apps });
+        let pages = Pages::new(settings.upload_port);
+        let service = Arc::new(Self { folder: folder.to_owned(), home: home.to_owned(), moving: AtomicBool::default(), pages, settings: Mutex::new(settings), satellite: Mutex::default(), sendspin: Mutex::default(), ducked: Arc::default(), chiming: AtomicBool::default(), upload: Mutex::default(), displays: Mutex::default(), own_music: Mutex::default(), films: Mutex::default(), apps });
 
         let logged = service.clone();
         thread::spawn(move || {
@@ -244,6 +251,11 @@ impl Service {
             Request::SetVolumes(volumes) => self.choose_volumes(volumes),
             Request::Chime => self.chime(),
             Request::Upload { open } => self.offer_upload(open),
+            Request::ChooseSound { path } => {
+                // In its own thread, because a disk can be slow.
+                let service = self.clone();
+                thread::spawn(move || service.choose_sound(Path::new(&path)));
+            }
             Request::ResetSound => {
                 self.change_settings(|settings| settings.notification_sound.clear());
                 self.chime();
@@ -334,6 +346,7 @@ impl Service {
             }
         };
         self.stop_apps();
+        *self.upload.lock().unwrap() = None;
         let player = self.sendspin.lock().unwrap().take();
         drop(player);
         let satellite = self.satellite.lock().unwrap().take();
@@ -461,9 +474,26 @@ impl Service {
         *upload = None;
         let mut problem = String::new();
         if open {
-            let port = self.settings.lock().unwrap().upload_port;
             let (taker, ender) = (self.clone(), self.clone());
-            match Upload::start(port, move |name, sound| taker.take_sound(name, sound), move || ender.end_upload()) {
+            let plan = Plan {
+                content: Content::File {
+                    title: "Notification sound".into(),
+                    text: "Choose a sound for the display: MP3, M4A, WAV, FLAC or OGG, up to 10 MB. It plays for at most 30 seconds.".into(),
+                    extensions: SOUND_EXTENSIONS.map(str::to_owned).to_vec(),
+                },
+                max_bytes: MAX_SOUND_BYTES,
+                incoming: self.folder.join("incoming"),
+                patience: UPLOAD_PATIENCE,
+                take: Box::new(move |sent| {
+                    let Sent::File { name, path, .. } = sent else { return Err("This page takes files only".into()) };
+                    taker.take_sound(name, fs::read(path).map_err(|error| format!("The file did not arrive: {error}"))?)?;
+                    // One is enough.
+                    taker.offer_upload(false);
+                    Ok(serde_json::Value::Null)
+                }),
+                ended: Box::new(move || ender.end_upload()),
+            };
+            match self.pages.open(plan) {
                 Ok(started) => *upload = Some(started),
                 Err(error) => {
                     log::error!("{error}");
@@ -477,8 +507,27 @@ impl Service {
 
     fn end_upload(self: &Arc<Self>) {
         // The display may have opened a new page meanwhile.
-        if self.upload.lock().unwrap().as_ref().is_some_and(Upload::is_over) {
+        if self.upload.lock().unwrap().as_ref().is_some_and(Page::is_over) {
             self.offer_upload(false);
+        }
+    }
+
+    pub(crate) fn open_page(&self, plan: Plan) -> std::result::Result<Page, String> {
+        self.pages.open(plan)
+    }
+
+    /// Takes a copy, so that the file can go.
+    fn choose_sound(self: &Arc<Self>, path: &Path) {
+        let read = || {
+            if fs::metadata(path).map_err(|error| error.to_string())?.len() > MAX_SOUND_BYTES {
+                return Err("This file is larger than 10 MB.".to_owned());
+            }
+            fs::read(path).map_err(|error| error.to_string())
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if let Err(problem) = read().and_then(|sound| self.take_sound(name, sound)) {
+            log::error!("{}: {problem}", path.display());
+            self.displays.lock().unwrap().send(&Event::Upload { address: String::new(), problem });
         }
     }
 

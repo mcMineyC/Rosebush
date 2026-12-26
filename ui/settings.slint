@@ -259,19 +259,19 @@ component DisplaySettings inherits Page {
 }
 
 component SoundSettings inherits Page {
-    // The section that is open: 1 microphone, 2 speaker, 3 notification sound, 4 Sendspin, or 0 for all of them.
+    // The section that is open: 1 microphone, 2 speaker, 3 notification sound, 4 Sendspin, 5 the page for a phone, or 0 for all of them.
     property <int> section;
     property <[string]> options: root.section == 1 ? Voice.microphones : Voice.speakers;
     property <string> chosen: root.section == 1 ? Voice.microphone : Voice.speaker;
     // The page for a phone closes when a sound has arrived, or after a while.
     property <bool> uploading: Sounds.upload-address != "";
-    changed uploading => { if !root.uploading && root.section == 3 && Sounds.upload-problem == "" { root.section = 0; } }
+    changed uploading => { if !root.uploading && root.section == 5 && Sounds.upload-problem == "" { root.section = 3; } }
     changed section => { root.content-y = 0; }
 
     icon: root.section == 0 ? AppIcons.volume-up : AppIcons.chevron-left;
-    title: root.section == 0 ? "Sound" : root.section == 1 ? "Microphone" : root.section == 2 ? "Speaker" : root.section == 3 ? "Notification sound" : "Sendspin";
-    text: root.section == 0 ? "Choose how this screen sounds" : root.section == 1 ? "Listens for the wake word and for you" : root.section == 2 ? "Plays voice, music and notifications" : root.section == 3 ? "Use a sound from your phone" : "Music in sync with other rooms";
-    end: root.section == 0 ? 893px : root.section == 3 ? 500px : root.section == 4 ? 372px : 126px + (root.options.length + 1) * 56px;
+    title: root.section == 0 ? "Sound" : root.section == 1 ? "Microphone" : root.section == 2 ? "Speaker" : root.section == 3 || root.section == 5 ? "Notification sound" : "Sendspin";
+    text: root.section == 0 ? "Choose how this screen sounds" : root.section == 1 ? "Listens for the wake word and for you" : root.section == 2 ? "Plays voice, music and notifications" : root.section == 3 ? (Sounds.own-sound == "" ? "Now the built-in one" : "Now " + Sounds.own-sound) : root.section == 5 ? "Send a sound from your phone" : "Music in sync with other rooms";
+    end: root.section == 0 ? 893px : root.section == 3 || root.section == 5 ? 500px : root.section == 4 ? 372px : 126px + (root.options.length + 1) * 56px;
 
     function choose(name: string) {
         if root.section == 1 { Voice.microphone = name; } else { Voice.speaker = name; }
@@ -280,8 +280,12 @@ component SoundSettings inherits Page {
     }
 
     function back() {
-        if root.section == 3 { Sounds.upload(false); }
-        root.section = 0;
+        if root.section == 5 {
+            Sounds.upload(false);
+            root.section = 3;
+        } else {
+            root.section = 0;
+        }
     }
 
     if root.section != 0: Rectangle {
@@ -302,7 +306,7 @@ component SoundSettings inherits Page {
         GroupTitle { y: 452px; text: "Notifications"; }
         LinkItem {
             y: 480px; first: true; icon: AppIcons.notifications; name: "Notification sound"; value: Sounds.own-sound == "" ? "Built-in" : Sounds.own-sound;
-            clicked => { Sounds.upload-problem = ""; Sounds.upload(true); root.section = 3; }
+            clicked => { Sounds.upload-problem = ""; root.section = 3; }
         }
         SwitchItem { y: 555px; last: true; icon: AppIcons.do-not-disturb; name: "Do Not Disturb"; checked <=> Alerts.do-not-disturb; toggled(on) => { Alerts.do-not-disturb-changed(on); } }
 
@@ -333,20 +337,33 @@ component SoundSettings inherits Page {
         }
     }
 
-    if root.section == 3 && root.uploading: Image {
+    if root.section == 3: Rectangle {
+        x: 0; y: 126px; width: 590px; height: 330px;
+        LinkItem {
+            y: 0; first: true; icon: AppIcons.description; name: "Choose a file"; value: "From LocalSend, other apps or this computer";
+            clicked => { Sounds.upload-problem = ""; Sounds.choose-file(); }
+        }
+        LinkItem {
+            y: 75px; icon: AppIcons.wifi; name: "Send from a phone"; value: "Scan a code and choose a sound there";
+            clicked => { Sounds.upload-problem = ""; Sounds.upload(true); root.section = 5; }
+        }
+        LinkItem {
+            y: 150px; last: true; icon: AppIcons.notifications; name: "Built-in sound"; value: Sounds.own-sound == "" ? "In use" : "Go back to it";
+            clicked => { Sounds.upload-problem = ""; Sounds.reset-sound(); }
+        }
+        if Sounds.upload-problem != "": Label { x: 28px; y: 246px; width: 534px; wrap: word-wrap; text: Sounds.upload-problem; color: MaterialPalette.error; }
+    }
+
+    if root.section == 5 && root.uploading: Image {
         x: 28px; y: 126px; width: 280px; height: 280px;
         source: Sounds.code; image-rendering: pixelated;
         accessible-role: image; accessible-label: "QR code for " + Sounds.upload-address;
     }
-    if root.section == 3: Label {
+    if root.section == 5: Label {
         x: root.uploading ? 332px : 28px; y: 130px; width: root.uploading ? 230px : 534px; wrap: word-wrap;
         text: root.uploading ? "Scan this with a phone on the same network, then choose a sound there." : Sounds.upload-problem != "" ? Sounds.upload-problem : "One moment…";
     }
-    if root.section == 3 && root.uploading: Label { x: 332px; y: 260px; width: 230px; wrap: char-wrap; size: 13px; text: Sounds.upload-address; color: MaterialPalette.on_surface_variant; }
-    if root.section == 3 && Sounds.own-sound != "": TonalButton {
-        x: 28px; y: 430px; width: 280px; height: 48px; text: "Use the built-in sound";
-        clicked => { Sounds.reset-sound(); root.back(); }
-    }
+    if root.section == 5 && root.uploading: Label { x: 332px; y: 260px; width: 230px; wrap: char-wrap; size: 13px; text: Sounds.upload-address; color: MaterialPalette.on_surface_variant; }
 
     if root.section == 4: Rectangle {
         x: 0; y: 126px; width: 590px; height: 246px;

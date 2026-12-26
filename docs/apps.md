@@ -11,7 +11,7 @@ socket, one JSON object per line, so they can be written in any language.
 - [The manifest](#the-manifest) and [permissions](#permissions)
 - [The connection](#the-connection), [requests](#requests) and [events](#events)
 - [Views from the toolkit](#views-from-the-toolkit) and [views in Slint](#views-in-slint)
-- [Widgets](#widgets), [settings](#settings), [times](#times), [files](#files), [entities](#entities-in-home-assistant), [hardware](#hardware)
+- [Widgets](#widgets), [settings](#settings), [times](#times), [files](#files), [pages for phones](#pages-for-phones), [entities](#entities-in-home-assistant), [hardware](#hardware)
 - [Other platforms](#other-platforms), [safety](#safety), [limits](#limits), [finding problems](#finding-problems)
 
 ## Your first app
@@ -85,6 +85,9 @@ four entities, a dialog, speech both ways and notifications:
 
 [examples/apps/alarm](../examples/apps/alarm) is an alarm clock: its page is a Slint file, it keeps time by itself, plays a sound it made, and asks a question on the
 screen that Home Assistant can answer too.
+
+[examples/apps/localsend](../examples/apps/localsend) receives files and messages from [LocalSend](https://localsend.org) on phones and computers in the same network. It
+is a server on port 53317 of its own, asks before it takes anything, and shows the pictures and texts that arrive. They lie in `LocalSend` in the [shared folder](#files), where other apps and Settings find them.
 
 [examples/apps/frigate](../examples/apps/frigate) shows the cameras of a [Frigate](https://frigate.video) server and its events. One camera is a [live video](#videos):
 the app signs in to the server and hands the stream on at an address of its own. All cameras together are pictures, files that it writes again every second under
@@ -234,9 +237,9 @@ The person sees them before the app starts. A request without its permission fai
 | `microphone` | `transcribe` |
 | `notifications` | `notify`, `clear-notification` |
 | `hardware` | Nothing by itself. Tells the person that the app uses USB, GPIO and the like. |
-| `network` | Nothing by itself. Tells the person that the app uses the network. |
+| `network` | `open-page`. Also tells the person that the app uses the network. |
 
-`show`, `set-properties`, `get-volumes` and `dialog` need none.
+`show`, `set-properties`, `get-volumes`, `dialog` and `close-dialog` need none.
 
 ## The connection
 
@@ -410,6 +413,52 @@ With `file`, it asks for a file on this computer, starting in the shared folder.
 With `alert`, it fills the whole screen and comes before all other dialogs. Only its buttons close it. Use it for what cannot wait, such as an alarm.
 Python: `app.alert("7:00", "Work", ["Stop", "Snooze"])` returns the button, or `""` if the dialog was closed in another way, for example because the display stopped.
 
+```json
+{"type": "dialog", "ref": 12, "title": "Guest network", "text": "Scan this to join.", "buttons": ["Close"], "qr": "WIFI:T:WPA;S:Guests;P:welcome;;"}
+```
+
+With `qr`, it shows this text or address as a QR code, up to 600 bytes. Python: `app.show_code("Guest network", "WIFI:T:WPA;S:Guests;P:welcome;;")`
+
+### close-dialog
+
+```json
+{"type": "close-dialog"}
+```
+
+Closes the app's dialog. Whoever waits for its answer gets an empty `button`. Python: `app.close_dialog()`
+
+### open-page
+
+```json
+{"type": "open-page", "ref": 13, "source": "web/index.html", "minutes": 10}
+```
+
+Opens a page for the browser of a phone. The result is `{"page": 1, "address": "http://192.168.1.20:8125/5f0c0b6e/"}`. See [Pages for phones](#pages-for-phones).
+Python: `app.open_page("web/index.html")`
+
+```json
+{"type": "open-page", "ref": 14, "title": "A picture", "text": "For the frame.", "extensions": ["png", "jpg"]}
+```
+
+Without `source`, it is Rosebush's own page, which sends one file at a time. Python: `app.receive_file("A picture", ["png", "jpg"])` does all of it.
+
+### close-page
+
+```json
+{"type": "close-page", "page": 1}
+```
+
+Python: `app.close_page(page)`, with what `open_page` returned.
+
+### answer-page
+
+```json
+{"type": "answer-page", "call": 7, "result": {"count": 3}}
+{"type": "answer-page", "call": 8, "error": "That is on the list already."}
+```
+
+Answers a `page-message`. Python: `app.answer_page(event, {"count": 3})` and `app.refuse_page(event, "That is on the list already.")`
+
 ### set-entities
 
 ```json
@@ -439,6 +488,9 @@ All of the app's entities at once. See [Entities](#entities-in-home-assistant). 
 {"type": "volumes", "media": 30, "assistant": 70, "notification": 50}
 {"type": "format", "use-24-hour": true, "week-starts-on-monday": true}
 {"type": "entity-command", "entity": "target", "value": 45}
+{"type": "page-message", "page": 1, "call": 7, "data": {"add": "Milk"}}
+{"type": "page-message", "page": 1, "call": 8, "file": {"name": "cat.png", "path": "/home/pi/.local/share/rosebush/apps/data/dev.example.list/.incoming/5f0c", "size": 48211}}
+{"type": "page-closed", "page": 1}
 {"type": "done", "ref": 5, "result": {"media": 30, "assistant": 70, "notification": 50}}
 {"type": "failed", "ref": 2, "error": "light.turn_on failed: 400 Bad Request"}
 ```
@@ -454,6 +506,8 @@ All of the app's entities at once. See [Entities](#entities-in-home-assistant). 
 | `volumes` | Someone changed them. |
 | `format` | Someone changed how times are written. See [Times](#times). |
 | `entity-command` | Home Assistant changed an entity. Do it, then confirm with `set-state`. |
+| `page-message` | A page for phones sent something, and waits for `answer-page`. |
+| `page-closed` | Nobody has used a page for its `minutes`, so it is gone. |
 | `done`, `failed` | The answers to requests. |
 
 Python hands every event to the functions of `@app.on("…")` as a dictionary, except the answers to `app.ask`.
@@ -503,6 +557,7 @@ column(
 | `icon` | `icon` | |
 | `image` | `src`, `style`: rounded and whole (usual), `cover` to fill its place, or `plain` for square corners | `null`, if it has an `id` |
 | `video` | `src`, `controls`, `playing`, `muted`, `position`, `repeat`, `live`, `style` as for `image`. See [Videos](#videos). | what happened to it, or `null` for a tap |
+| `qr-code` | `text` is what is in it, such as an address. Square and 200 wide unless `width` or `height` says otherwise. | |
 | `button` | `text`, `icon`, `style`: `filled` (usual), `tonal`, `outlined` or `text` | `null` |
 | `icon-button` | `icon`, `style`: `tonal` (usual) and those of buttons | `null` |
 | `switch` | `text`, `detail`, `on` | `true` or `false` |
@@ -702,6 +757,63 @@ Put your files into a folder of their own in the shared one, and do not replace 
 The person can move all data to another folder in Settings, Storage. The app then starts anew with other paths, so save
 only what comes after `ROSEBUSH_FILES`, never the whole path.
 
+## Pages for phones
+
+Typing on the screen is slow, and files are on the phone anyway. An app can show a QR code that opens a page in the phone's browser, with nothing to install there.
+The manifest needs the permission `network`. To get one file, this is all:
+
+```python
+path = app.receive_file("Choose a picture", ["png", "jpg"])    # Or None if someone closed the code.
+```
+
+It shows the code, takes the file, and moves it into `rosebush.DATA`, or the `folder` that you name. `check=function` can look at the path first, and raise `ValueError` with words for the person.
+
+For anything else, bring an HTML file, in a folder of its own such as `web/`. `web/index.html`:
+
+```html
+<!DOCTYPE html>
+<meta name="viewport" content="width=device-width">
+<link rel="stylesheet" href="rosebush.css">
+<script src="rosebush.js"></script>
+<main>
+  <h1>Shopping list</h1>
+  <form><input placeholder="Milk"><button>Add</button></form>
+  <p></p>
+</main>
+<script>
+  document.querySelector("form").onsubmit = async (event) => {
+    event.preventDefault();
+    const [input, note] = [document.querySelector("input"), document.querySelector("p")];
+    try {
+      const answer = await Rosebush.send({ add: input.value });
+      note.textContent = answer.count + " things on the list";
+    } catch (error) {
+      note.textContent = error.message;
+    }
+  };
+</script>
+```
+
+And in the program:
+
+```python
+page = app.open_page("web/index.html")
+app.show(qr_code(page["address"], height=260))
+
+@app.on("page-message")
+def sent(event):
+    things.append(event["data"]["add"])
+    app.answer_page(event, {"count": len(things)})
+```
+
+- Rosebush adds `rosebush.css`, its look for plain HTML, and `rosebush.js`: `await Rosebush.send(json)` and `await Rosebush.sendFile(input.files[0])` return what
+  `answer_page` gives them, or throw an `Error` with the words from `refuse_page`. Without them, `POST` JSON to `send`, or a file to `file?name=cat.png`.
+- Use relative addresses. The browser gets all files in the folder of the page and below, except hidden ones. A page at the top of the app's folder is served alone, because the programs are beside it.
+- Answer every `page-message` within a minute. A file is at `path` until then: move or copy it first. Its `name` has no folders in it, but may exist already.
+- A page closes with `close-page`, when the app ends, or when nobody has used it for its `minutes` (10, up to a day). Its address is new every time, so show the code again after `page-closed`.
+- Everyone who has the address can use the page, and it is plain HTTP: others in the network could read along. Do not ask for passwords there.
+- All pages use port 8125, or `upload_port` in `daemon.json`. A firewall has to allow it.
+
 ## Entities in Home Assistant
 
 They belong to the ESPHome device of this display, so the voice satellite must be set up (Settings, Voice). Any dashboard, automation or
@@ -795,6 +907,7 @@ other users of the computer cannot connect, dialogs carry the name of the app, a
 | Sound, cover | 64 MiB, 8 MiB |
 | Videos | 4 playing at a time |
 | Dialog | one at a time, 3 buttons |
+| Pages for phones | 4 at a time, files up to 512 MiB, data up to 1 MiB |
 | Views on the way to the display | 20 a second |
 
 ## Finding problems

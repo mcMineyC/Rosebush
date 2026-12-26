@@ -90,9 +90,9 @@ component Part inherits Rectangle {
     }
     if root.node.kind == "glyph": Glyph { width: 100%; glyph: root.node.glyph; font: root.node.glyph-font; color: root.foreground; }
     if root.node.kind == "image": Rectangle {
-        border-radius: root.node.style == "plain" ? 0px : Theme.corner-large;
+        border-radius: root.node.style == "plain" ? 0px : root.node.style == "code" ? Theme.corner-large / 2 : Theme.corner-large;
         clip: true;
-        Image { width: 100%; height: 100%; source: root.node.picture; image-fit: root.node.style == "cover" ? cover : contain; }
+        Image { width: 100%; height: 100%; source: root.node.picture; image-fit: root.node.style == "cover" ? cover : contain; image-rendering: root.node.style == "code" ? pixelated : smooth; }
         if root.node.id != "": StateLayerArea { width: 100%; height: 100%; border_radius: parent.border-radius; color: root.foreground; clicked => { root.tap(); } }
     }
     if root.node.kind == "video" && root.node.video > 0 && root.node.video <= Apps.videos.length: Rectangle {
@@ -253,6 +253,15 @@ export component AppDialogPanel inherits Rectangle {
                 TonalIconButton { width: 48px; height: 48px; icon: AppIcons.close; accessible-label: "Close"; clicked => { Apps.answer("", ""); } }
             }
             if Apps.dialog.text != "": Label { text: Apps.dialog.text; wrap: word-wrap; color: MaterialPalette.on_surface_variant; }
+            // Beside it stands the same for those who type it.
+            if Apps.dialog.code.width > 0: HorizontalLayout {
+                height: 280px; spacing: 20px;
+                Image {
+                    width: 280px; source: Apps.dialog.code; image-rendering: pixelated;
+                    accessible-role: image; accessible-label: "QR code for " + Apps.dialog.code-text;
+                }
+                Label { vertical-alignment: center; text: Apps.dialog.code-text; size: 14px; wrap: char-wrap; overflow: elide; color: MaterialPalette.on_surface_variant; }
+            }
             if Apps.dialog.has-field: TextField {
                 height: 56px;
                 label: Apps.dialog.label;

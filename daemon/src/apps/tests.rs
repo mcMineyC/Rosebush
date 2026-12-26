@@ -297,6 +297,121 @@ fn the_alarm_rings_until_someone_stops_it() {
     fs::remove_dir_all(folder).unwrap();
 }
 
+/// A browser and an app, by way of the code on the screen.
+#[test]
+fn phones_reach_the_pages_of_an_app() {
+    const PROGRAM: &str = r#"
+import os, rosebush
+app = rosebush.App()
+
+def check(path):
+    if open(path).read() == "bad":
+        raise ValueError("That is a bad one")
+
+@app.on("input")
+def used(event):
+    if event["id"] == "receive":
+        path = app.receive_file("A note", ["txt"], check=check)
+        app.show(rosebush.text(f"{os.path.relpath(path, rosebush.DATA)}: {open(path).read()}" if path else "nothing"))
+    elif event["id"] == "open":
+        app.show(rosebush.qr_code(app.open_page("web/index.html")["address"]))
+    elif event["id"] == "leave":
+        os._exit(0)
+
+@app.on("page-message")
+def sent(event):
+    if event["data"] == "no":
+        app.refuse_page(event, "Not that")
+    elif event["file"]:
+        app.answer_page(event, open(event["file"]["path"]).read())
+    else:
+        app.answer_page(event, {"doubled": event["data"]["number"] * 2})
+
+app.show(rosebush.text("ready"))
+app.run()
+"#;
+    let folder = temporary("app-pages");
+    let mut settings = Settings::default();
+    (settings.voice.enabled, settings.sendspin.enabled, settings.remote.enabled, settings.upload_port) = (false, false, false, 0);
+    settings.save(&folder).unwrap();
+    let service = Service::start(&folder).unwrap();
+    let mut display = Display::connect(&folder);
+    let partial = folder.join("partial");
+    pack(&partial, &[("manifest.json", &manifest("1.0", r#"["network"]"#)), ("main.py", PROGRAM), ("rosebush.py", SDK), ("icon.png", "x"), ("web/index.html", "<p>"), ("web/more.js", "1")]);
+    fs::rename(partial, drop_folder(&folder).join("pages.zip")).unwrap();
+    display.wait_for_status(AppStatus::NeedsReview);
+    display.command(AppCommand::Allow);
+    display.wait_for_view();
+    let client = reqwest::blocking::Client::new();
+    let post = |address: String, body: &'static str| {
+        let answer = client.post(address).body(body).send().unwrap();
+        (answer.status().as_u16(), answer.text().unwrap())
+    };
+    let question = |display: &mut Display| display.wait_for("the code", |event| if let Event::AppDialog { dialog, .. } = event { Some(dialog) } else { None });
+
+    // Rosebush's own page. What does not fit can be tried again.
+    display.input("receive");
+    let dialog = question(&mut display);
+    assert!(dialog.title == "A note" && client.get(&dialog.qr).send().unwrap().text().unwrap().contains("accept=\".txt\""));
+    let to = |name: &str| format!("{}file?name={name}", dialog.qr);
+    assert_eq!(post(to("a.mp3"), "x"), (400, "This has to be one of these: .txt".into()));
+    assert_eq!(post(to("a.txt"), "bad"), (400, "That is a bad one".into()));
+    assert_eq!(post(to("..%2Fa.txt"), "good"), (200, "null".into()));
+    display.wait_for("the code goes", |event| matches!(event, Event::AppDialogClosed { dialog: closed, .. } if closed == dialog.id).then_some(()));
+    assert_eq!(display.wait_for_view().text, "a.txt: good");
+    until("the page closes", || client.get(&dialog.qr).send().is_ok_and(|answer| answer.status() == 404) || client.get(&dialog.qr).send().is_err());
+
+    // Someone closes the code instead.
+    display.input("receive");
+    let dialog = question(&mut display);
+    display.command(AppCommand::Answer { dialog: dialog.id, button: "Cancel".into(), text: String::new() });
+    assert_eq!(display.wait_for_view().text, "nothing");
+
+    // A page of the app's own.
+    display.input("open");
+    let address = display.wait_for_view().text;
+    let get = |name: &str| client.get(format!("{address}{name}")).send().unwrap().status().as_u16();
+    assert_eq!((get(""), get("more.js"), get("rosebush.js"), get("main.py"), get("..%2Fmain.py")), (200, 200, 200, 404, 404));
+    assert_eq!(post(format!("{address}send"), "{\"number\": 21}"), (200, "{\"doubled\":42}".into()));
+    assert_eq!(post(format!("{address}send"), "\"no\""), (400, "Not that".into()));
+    assert_eq!(post(format!("{address}file?name=b"), "content"), (200, "\"content\"".into()));
+    assert_eq!(fs::read_dir(folder.join("apps/data/dev.example.test/.incoming")).unwrap().count(), 0);
+
+    // It goes with the program.
+    display.input("leave");
+    until("no page without the app", || client.get(&address).send().map_or(true, |answer| answer.status() == 404));
+    service.stop_apps();
+    fs::remove_dir_all(folder).unwrap();
+}
+
+/// A file from the shared folder becomes the notification sound.
+#[test]
+fn a_shared_file_can_be_the_notification_sound() {
+    let folder = temporary("sound");
+    let mut settings = Settings::default();
+    (settings.voice.enabled, settings.sendspin.enabled, settings.remote.enabled, settings.notification_volume) = (false, false, false, 0.);
+    settings.save(&folder).unwrap();
+    let service = Service::start(&folder).unwrap();
+    let mut display = Display::connect(&folder);
+    let shared = folder.join("files/LocalSend");
+    fs::create_dir_all(&shared).unwrap();
+    fs::write(shared.join("no.mp3"), "no music").unwrap();
+    // A tenth of a second of silence.
+    let mut sound = b"RIFF\x64\x06\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x40\x06\0\0".to_vec();
+    sound.extend([0; 1600]);
+    fs::write(shared.join("ding.wav"), &sound).unwrap();
+    let choose = |display: &Display, name: &str| display.0.get_ref().write_all(to_line(&Request::ChooseSound { path: shared.join(name).to_string_lossy().into_owned() }).as_bytes()).unwrap();
+    for name in ["no.mp3", "missing.mp3"] {
+        choose(&display, name);
+        display.wait_for("the problem", |event| if let Event::Upload { problem, .. } = event { (!problem.is_empty()).then_some(()) } else { None });
+    }
+    choose(&display, "ding.wav");
+    display.wait_for("the new sound", |event| if let Event::Settings(settings) = event { (settings.notification_sound == "ding.wav").then_some(()) } else { None });
+    assert_eq!(fs::read(folder.join("notification-sound")).unwrap(), sound);
+    service.stop_apps();
+    fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn strangers_are_refused() {
     let folder = temporary("strangers");

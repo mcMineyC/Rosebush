@@ -5,11 +5,12 @@ mod package;
 mod process;
 
 use crate::Service;
+use crate::pages::{Content, Page, Plan, Sent};
 use crate::voice::{self, AppEntity, AppSound};
 use home::{Access, Watch};
 use package::Folders;
 use process::{Process, Surroundings};
-use rosebush_protocol::apps::{API, AppCommand, AppEvent, AppInfo, AppRequest, AppStatus, Control, DialogRequest, Entity, EntityKind, Format, Kind, MAIN_VIEW, Manifest, Node, Permission, PlayingState, SETTINGS_VIEW, Track, is_video_address, socket_path};
+use rosebush_protocol::apps::{API, AppCommand, AppEvent, AppInfo, AppRequest, AppStatus, Control, DialogRequest, Entity, EntityKind, Format, Kind, MAIN_VIEW, Manifest, Node, PageFile, PageRequest, Permission, PlayingState, SETTINGS_VIEW, Track, is_video_address, socket_path};
 use rosebush_protocol::{PlaybackCommand, PlaybackState, Volumes, to_line, write_private};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -35,6 +36,13 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ENTITIES: usize = 100;
 const MAX_COVER_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SOUND_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PAGES: usize = 4;
+/// The biggest QR code has room for a little more, but nobody could scan it from this screen.
+const MAX_CODE: usize = 600;
+/// From a browser.
+const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+/// How long a browser waits for an app.
+const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 
 pub enum Message {
     Joined(usize, String, Link),
@@ -43,6 +51,9 @@ pub enum Message {
     Left(usize),
     Command(String, AppCommand),
     States { states: Vec<Value>, all: bool },
+    /// A browser sent this to the page with this number, and waits.
+    PageSent(u64, Sent, SyncSender<Result<Value, String>>),
+    PageOver(u64),
     /// The address or token for Home Assistant may have changed.
     HomeChanged,
     /// What the speaker does with the sound of this number: seconds into it and its length, or `None` when it is over.
@@ -198,6 +209,10 @@ impl Apps {
             watch: None,
             dialogs: BTreeMap::new(),
             last_dialog: 0,
+            pages: BTreeMap::new(),
+            last_page: 0,
+            calls: BTreeMap::new(),
+            last_call: 0,
             playing: None,
             last_sound: 0,
             volumes: Volumes::default(),
@@ -251,6 +266,12 @@ pub struct Host {
     /// Who waits for the answer: app, connection and "ref".
     dialogs: BTreeMap<u64, (String, usize, Value)>,
     last_dialog: u64,
+    /// For browsers, with the app and the connection that opened them.
+    pages: BTreeMap<u64, (String, usize, Page)>,
+    last_page: u64,
+    /// Browsers that wait, with the page that they use.
+    calls: BTreeMap<u64, (u64, SyncSender<Result<Value, String>>)>,
+    last_call: u64,
     playing: Option<Playing>,
     last_sound: u64,
     volumes: Volumes,
@@ -281,6 +302,7 @@ impl Host {
                     Ok(Message::Stop(done)) => {
                         let ended: Vec<_> = self.apps.values_mut().flat_map(|app| &mut app.processes).filter_map(Process::stop).collect();
                         ended.into_iter().for_each(|thread| drop(thread.join()));
+                        self.pages.clear();
                         let _ = done.send(());
                         return;
                     }
@@ -448,6 +470,7 @@ impl Host {
         }
         self.changed_views.retain(|(owner, _), _| owner != id);
         self.close_dialogs(service, |owner, _| owner == id);
+        self.close_pages(|_, owner, _| owner == id);
         if self.playing.as_ref().is_some_and(|playing| playing.app == id) {
             self.end_playing(service);
         }
@@ -506,6 +529,7 @@ impl Host {
             Message::Left(id) => {
                 if let Some((app, _)) = self.links.remove(&id) {
                     self.close_dialogs(service, |_, connection| connection == id);
+                    self.close_pages(|_, _, connection| connection == id);
                     if !self.links.values().any(|(owner, _)| *owner == app) {
                         self.forget(service, &app);
                     }
@@ -535,6 +559,25 @@ impl Host {
                     let Some(entity) = state["entity_id"].as_str().map(str::to_owned) else { continue };
                     if state["state"].is_null() { self.states.remove(&entity) } else { self.states.insert(entity, state) };
                 }
+            }
+            Message::PageSent(page, sent, answer) => {
+                let Some((_, connection, _)) = self.pages.get(&page) else { return };
+                let Some((_, link)) = self.links.get(connection) else { return };
+                self.last_call += 1;
+                let (data, file) = match sent {
+                    Sent::Data(data) => (data, None),
+                    Sent::File { name, path, size } => (Value::Null, Some(PageFile { name, path: path.to_string_lossy().into_owned(), size })),
+                };
+                link.send(&AppEvent::PageMessage { page, call: self.last_call, data, file });
+                self.calls.insert(self.last_call, (page, answer));
+            }
+            Message::PageOver(page) => {
+                if let Some((_, connection, _)) = self.pages.get(&page)
+                    && let Some((_, link)) = self.links.get(connection)
+                {
+                    link.send(&AppEvent::PageClosed { page });
+                }
+                self.close_pages(|number, _, _| number == page);
             }
             Message::HomeChanged => self.watch_home(),
             Message::Loaded(number, id, reference, loaded) => {
@@ -630,6 +673,9 @@ impl Host {
             AppRequest::SetVolumes { .. } => Permission::Volume,
             AppRequest::Transcribe => Permission::Microphone,
             AppRequest::Notify { .. } | AppRequest::ClearNotification { .. } => Permission::Notifications,
+            AppRequest::OpenPage(_) => Permission::Network,
+            // Only those who opened one have its number.
+            AppRequest::ClosePage { .. } | AppRequest::AnswerPage { .. } | AppRequest::CloseDialog => return Ok(()),
             AppRequest::Hello { .. } | AppRequest::Show { .. } | AppRequest::SetProperties { .. } | AppRequest::GetVolumes | AppRequest::Dialog { .. } => return Ok(()),
         };
         if self.apps.get(app).is_some_and(|app| app.manifest.permissions.contains(&needed)) {
@@ -742,7 +788,7 @@ impl Host {
                 service.app_notification(title, message, if tag.is_empty() { tag } else { format!("{app}/{tag}") });
             }
             AppRequest::ClearNotification { tag } => service.app_notification(String::new(), String::new(), format!("{app}/{tag}")),
-            AppRequest::Dialog { title, text, buttons, field, time, file, alert } => {
+            AppRequest::Dialog { title, text, buttons, field, time, file, alert, qr } => {
                 if time.is_some_and(|time| time.hour > 23 || time.minute > 59) {
                     return Err("That is not a time of the day".into());
                 }
@@ -750,9 +796,24 @@ impl Host {
                 self.close_dialogs(service, |owner, _| owner == app);
                 self.last_dialog += 1;
                 self.dialogs.insert(self.last_dialog, (app.to_owned(), connection, reference.clone()));
+                if qr.len() > MAX_CODE {
+                    return Err(format!("A QR code holds {MAX_CODE} bytes at most"));
+                }
                 let buttons = if buttons.is_empty() { vec!["OK".into()] } else { buttons.into_iter().take(3).collect() };
-                service.show_dialog(app.to_owned(), DialogRequest { id: self.last_dialog, title, text, buttons, field, time, file, alert });
+                service.show_dialog(app.to_owned(), DialogRequest { id: self.last_dialog, title, text, buttons, field, time, file, alert, qr });
                 return Ok(None);
+            }
+            AppRequest::CloseDialog => self.close_dialogs(service, |owner, _| owner == app),
+            AppRequest::OpenPage(request) => return self.open_page(service, connection, app, request).map(Some),
+            AppRequest::ClosePage { page } => self.close_pages(|number, owner, _| number == page && owner == app),
+            AppRequest::AnswerPage { call, result, error } => {
+                let page = self.calls.get(&call).map(|(page, _)| *page);
+                if page.and_then(|page| self.pages.get(&page)).is_none_or(|(owner, ..)| owner != app) {
+                    return Err("Nobody waits for this answer any more".into());
+                }
+                if let Some((_, answer)) = self.calls.remove(&call) {
+                    let _ = answer.try_send(if error.is_empty() { Ok(result) } else { Err(error) });
+                }
             }
             AppRequest::SetEntities { mut entities } => {
                 check_entities(&entities)?;
@@ -832,6 +893,50 @@ impl Host {
                 service.close_dialog(app, id);
             }
         }
+    }
+
+    // Pages for browsers
+
+    fn open_page(&mut self, service: &Service, connection: usize, app: &str, request: PageRequest) -> Result<Value, String> {
+        if self.pages.values().filter(|(owner, ..)| owner == app).count() >= MAX_PAGES {
+            return Err(format!("An app can have {MAX_PAGES} pages at most. Close one"));
+        }
+        let content = if request.source.is_empty() {
+            Content::File { title: request.title, text: request.text, extensions: request.extensions }
+        } else {
+            let page = self.folders.resolve(app, &request.source).ok_or_else(|| format!("There is no file \"{}\" in the app's folders", request.source))?;
+            // Beside a page at the top are the app's programs or its private files.
+            let tops = [self.folders.program(app), self.folders.data(app), self.folders.shared().to_owned()].map(|top| top.canonicalize().ok());
+            let folder = page.parent().map(Path::to_owned).filter(|folder| !tops.contains(&Some(folder.clone())));
+            Content::Site { page, folder }
+        };
+        self.last_page += 1;
+        let number = self.last_page;
+        let (sender, ender) = (Mutex::new(self.sender.clone()), Mutex::new(self.sender.clone()));
+        let page = service.open_page(Plan {
+            content,
+            max_bytes: MAX_FILE_BYTES,
+            incoming: self.folders.data(app).join(".incoming"),
+            patience: Duration::from_secs(u64::from(request.minutes.clamp(1, 24 * 60)) * 60),
+            take: Box::new(move |sent| {
+                let (answer, wait) = mpsc::sync_channel(1);
+                let _ = sender.lock().unwrap().send(Message::PageSent(number, sent, answer));
+                wait.recv_timeout(ANSWER_LIMIT).unwrap_or_else(|error| {
+                    Err(if error == RecvTimeoutError::Timeout { "The app did not answer in time." } else { "The app has closed this page." }.into())
+                })
+            }),
+            ended: Box::new(move || drop(ender.lock().unwrap().send(Message::PageOver(number)))),
+        })?;
+        let address = page.address.clone();
+        self.pages.insert(number, (app.to_owned(), connection, page));
+        Ok(json!({"page": number, "address": address}))
+    }
+
+    /// By number, app and connection.
+    fn close_pages(&mut self, which: impl Fn(u64, &str, usize) -> bool) {
+        self.pages.retain(|number, (app, connection, _)| !which(*number, app, *connection));
+        let pages = &self.pages;
+        self.calls.retain(|_, (page, _)| pages.contains_key(page));
     }
 
     // Music

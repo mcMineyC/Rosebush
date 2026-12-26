@@ -1,6 +1,6 @@
 //! Finds a place for every part of an app's view. The result is a flat list, which the window draws as it is.
 use crate::AppNode;
-use crate::icons;
+use crate::{icons, qr};
 use rosebush_protocol::apps::{Kind, Node};
 use slint::Image;
 use std::sync::LazyLock;
@@ -9,6 +9,7 @@ const GAP: f32 = 12.;
 const CARD_PADDING: f32 = 20.;
 const PILL_HEIGHT: f32 = 44.;
 const PILL_GAP: f32 = 8.;
+const CODE_SIZE: f32 = 200.;
 /// What Roboto needs from one line to the next, for letters of size 1.
 const LINE: f32 = 1.172;
 
@@ -99,7 +100,7 @@ fn columns(node: &Node) -> usize {
 
 /// Whether it takes the width that is there. The others are as wide as what is in them.
 fn stretches(node: &Node) -> bool {
-    node.width.is_none() && !matches!(node.kind, Kind::Icon | Kind::Button | Kind::IconButton) && !(node.kind == Kind::Progress && node.style == "circle")
+    node.width.is_none() && !matches!(node.kind, Kind::Icon | Kind::Button | Kind::IconButton | Kind::QrCode) && !(node.kind == Kind::Progress && node.style == "circle")
 }
 
 /// Its share of the room that is left over in a row.
@@ -144,6 +145,7 @@ impl Layout<'_> {
             Kind::Icon => 24.,
             Kind::Image => self.picture_width(node),
             Kind::Video => node.height.map_or(320., |height| height * 16. / 9.),
+            Kind::QrCode => node.height.unwrap_or(CODE_SIZE),
             Kind::Button => (text_width(&node.text, 16., 500) + if node.icon.is_empty() { 48. } else { 76. }).ceil(),
             Kind::IconButton => 48.,
             Kind::Switch if node.text.is_empty() => 52.,
@@ -180,6 +182,8 @@ impl Layout<'_> {
             Kind::Icon => width,
             Kind::Image => 160.,
             Kind::Video => width * 9. / 16.,
+            // It is square.
+            Kind::QrCode => width,
             Kind::Button | Kind::IconButton => 48.,
             Kind::Switch if node.text.is_empty() => 32.,
             Kind::Switch => 52.,
@@ -307,7 +311,7 @@ impl Layout<'_> {
             Kind::Divider => "divider",
             Kind::Text => "text",
             Kind::Icon => "glyph",
-            Kind::Image => "image",
+            Kind::Image | Kind::QrCode => "image",
             Kind::Button => "button",
             Kind::IconButton => "icon-button",
             Kind::Switch => "switch",
@@ -343,9 +347,19 @@ impl Layout<'_> {
             detail: node.detail.as_str().into(),
             glyph: icon.map(|icon| icon.glyph.to_string()).unwrap_or_default().into(),
             glyph_font: icon.map_or("", |icon| icon.font).into(),
-            picture: if node.kind == Kind::Image { self.pictures.load(&node.src).unwrap_or_default() } else { Image::default() },
+            picture: match node.kind {
+                Kind::Image => self.pictures.load(&node.src),
+                Kind::QrCode => qr::code(&node.text),
+                _ => None,
+            }
+            .unwrap_or_default(),
             // An icon alone needs no strong colour.
-            style: if node.kind == Kind::IconButton && node.style.is_empty() { "tonal" } else { &node.style }.into(),
+            style: match node.kind {
+                Kind::IconButton if node.style.is_empty() => "tonal",
+                Kind::QrCode => "code",
+                _ => &node.style,
+            }
+            .into(),
             align: node.align.as_str().into(),
             fill: fill.into(),
             color: color.into(),
@@ -448,6 +462,14 @@ mod tests {
         let (rows, height) = place(json!({"type": "choice", "id": "mode", "text": "Eco", "options": ["Eco", "Comfort", "Away for long"]}), 200., 0.);
         assert_eq!(rows.iter().map(|row| (row.id.as_str(), row.on)).collect::<Vec<_>>(), [("mode", true), ("mode", false), ("mode", false)]);
         assert!(rows[2].y > rows[0].y && height == rows[2].y + PILL_HEIGHT);
+    }
+
+    #[test]
+    fn codes_are_square() {
+        let (rows, height) = place(json!({"align": "center", "children": [{"type": "qr-code", "text": "http://a/"}, {"type": "qr-code", "text": "", "width": 100}]}), 300., 0.);
+        assert_eq!(areas(&rows), [(50., 0., 200., 200.), (100., 212., 100., 100.)]);
+        assert_eq!(height, 312.);
+        assert!(rows[0].picture.size().width >= 29 && rows[1].picture.size().width == 0);
     }
 
     #[test]

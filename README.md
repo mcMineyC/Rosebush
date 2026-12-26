@@ -132,9 +132,11 @@ display is connected. With several displays, give each its own `device_name` in 
 Swipe a notification sideways to dismiss it. Swiping the banner away keeps the notification behind the bell.
 
 They play a sound unless Do Not Disturb is on or someone talks with the assistant. For a sound of your own,
-open Settings, Sound, Notification sound and scan the code with a phone on the same network. The page behind
-it takes an MP3, M4A, WAV, FLAC or OGG file. It has a new secret address every time, and closes after
-the upload, when you leave that screen, or after ten minutes. It uses plain HTTP.
+open Settings, Sound, Notification sound. It can be an MP3, M4A, WAV, FLAC or OGG file up to 10 MB:
+
+- Choose a file: from the folder that apps share, such as what [LocalSend](examples/apps/localsend) received, or from anywhere on this computer. Rosebush keeps a copy.
+- Send from a phone: scan the code with a phone on the same network. The page behind it has a new secret address every time, and closes after
+  the upload, when you leave that screen, or when nobody has used it for ten minutes. It uses plain HTTP.
 
 ## Media controls in Home Assistant
 
@@ -189,7 +191,7 @@ It runs full screen without a desktop and starts at boot, as the services `roseb
 
 - Enter the Home Assistant token over SSH: `rosebud configure`, then `sudo systemctl restart rosebud`
 - List sound devices: `arecord -l` and `aplay -l`
-- Ports to allow: 6053 (voice), 8125 (uploading a sound), 8928 (Sendspin) and 6600 (media controls)
+- Ports to allow: 6053 (voice), 8125 (pages for phones), 8928 (Sendspin) and 6600 (media controls)
 - Logs: `journalctl -u rosebud -u rosebush -f`
 - Get the text console back: `sudo systemctl disable --now rosebud && sudo systemctl start getty@tty1`
 - Wrong resolution: add `video=HDMI-A-1:1024x600M@60` to the single line in `/boot/firmware/cmdline.txt`, then reboot.
@@ -214,7 +216,7 @@ A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
 - `src/home_assistant.rs`, `src/sync.rs`, `src/model.rs`: the connection to Home Assistant and what the screen shows of it.
 - `daemon/`: `rosebush`, everything with sound or a network port of its own: microphone, speaker, wake word,
   voice satellite with timers and media player (`daemon/src/voice/`),
-  the Sendspin player (`daemon/src/sendspin.rs`), the media controls (`daemon/src/remote.rs`) and the upload page (`daemon/src/upload.rs`).
+  the Sendspin player (`daemon/src/sendspin.rs`), the media controls (`daemon/src/remote.rs`) and the pages for phones (`daemon/src/pages.rs`).
   It runs without the display and keeps its settings in `daemon.json` beside `settings.json`. Sounds and wake words are in `assets/voice/`, with their licences.
 - `daemon/src/apps/`: installs and runs apps. `src/apps.rs` shows them, `src/layout.rs` arranges their views, `src/embed.rs` runs their
   Slint files, `ui/toolkit.slint` is what those can import. `sdk/python/` and `examples/apps/` are for those who write apps.

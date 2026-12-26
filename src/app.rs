@@ -9,6 +9,7 @@ use crate::model::{self, Connection, DayEvent, Media, Model, View};
 use crate::notifications::{Notification, NotificationStore};
 use crate::planner::{self, Period};
 use crate::presets;
+use crate::qr;
 use crate::settings::Settings;
 use crate::sync::{self, Shared};
 use crate::{
@@ -702,7 +703,7 @@ impl App {
 
     fn show_upload(ui: &MainWindow, address: &str, problem: &str) {
         let sounds = ui.global::<Sounds>();
-        if let Some(code) = qr_code(address) {
+        if let Some(code) = qr::code(address) {
             sounds.set_code(code);
         }
         sounds.set_upload_problem(problem.into());
@@ -1215,21 +1216,6 @@ impl App {
             }
         });
     }
-}
-
-/// The address as a QR code with the margin that scanners want, one pixel per square.
-fn qr_code(address: &str) -> Option<slint::Image> {
-    const MARGIN: usize = 4;
-    let code = qrcode::QrCode::new(address).ok().filter(|_| !address.is_empty())?;
-    let (width, squares) = (code.width(), code.to_colors());
-    let size = width + 2 * MARGIN;
-    let mut pixels = SharedPixelBuffer::<slint::Rgb8Pixel>::new(size as u32, size as u32);
-    for (index, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
-        let (x, y) = ((index % size).wrapping_sub(MARGIN), (index / size).wrapping_sub(MARGIN));
-        let dark = x < width && y < width && squares[y * width + x] == qrcode::Color::Dark;
-        *pixel = if dark { [0; 3] } else { [255; 3] }.into();
-    }
-    Some(slint::Image::from_rgb8(pixels))
 }
 
 fn rows<T, R: Clone + 'static>(items: &[T], row: impl Fn(&T) -> R) -> ModelRc<R> {

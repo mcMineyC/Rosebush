@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 /// Goes up when old and new programs no longer understand each other.
 pub const VERSION: u32 = 8;
 
+/// The files that can be a notification sound.
+pub const SOUND_EXTENSIONS: [&str; 5] = ["mp3", "m4a", "wav", "flac", "ogg"];
+
 /// From the display to the service.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
@@ -32,6 +35,8 @@ pub enum Request {
     Chime,
     /// Opens or closes the page where a phone can upload a notification sound. Answered with `Event::Upload`.
     Upload { open: bool },
+    /// Copies this file as the notification sound. If that fails, `Event::Upload` says why.
+    ChooseSound { path: String },
     /// Goes back to the built-in notification sound.
     ResetSound,
     /// For whatever plays in the Sendspin group of this display.

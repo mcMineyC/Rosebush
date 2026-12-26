@@ -18,6 +18,7 @@ so they may wait for answers. The program ends when Rosebush goes away.
 import json
 import os
 import queue
+import shutil
 import socket
 import sys
 import threading
@@ -44,6 +45,7 @@ class App:
         """The views that someone sees now, with their (width, height)."""
         self._handlers = {}
         self._waiting = {}
+        self._pages = {}
         self._last = 0
         self._lock = threading.Lock()
         self._events = queue.Queue()
@@ -89,7 +91,9 @@ class App:
                 if event["type"] == "failed":
                     print(f"Rosebush: {event['error']}", file=sys.stderr)
                 self._note(event)
-                self._events.put(event)
+                # `receive_file` waits for these itself.
+                own = self._pages.get(event.get("page")) if event["type"] in ("page-message", "page-closed") else None
+                (own or self._events).put(event)
         except OSError:
             pass
         for waiting in list(self._waiting.values()):
@@ -228,6 +232,73 @@ class App:
         """Like `dialog`, but fills the screen and comes before everything else, for what cannot wait."""
         return self.ask("dialog", timeout=None, title=title, text=text, buttons=list(buttons), alert=True)["button"]
 
+    def show_code(self, title, content, text="", buttons=("Close",)):
+        """Shows a text or an address as a QR code. Returns the button, or "" if someone or `close_dialog` closed it."""
+        return self.ask("dialog", timeout=None, title=title, text=text, buttons=list(buttons), qr=content)["button"]
+
+    def close_dialog(self):
+        self.send("close-dialog")
+
+    # Pages for the browser of a phone
+
+    def open_page(self, source, minutes=10):
+        """Opens an HTML file of the app's for browsers in the same network. Returns {"page": number, "address": …}.
+        Show the address with `show_code` or `qr_code`. What the page sends arrives as "page-message" events, and each needs
+        `answer_page` or `refuse_page`. It closes when nobody has used it for so many minutes."""
+        return self.ask("open-page", source=source, minutes=minutes)
+
+    def answer_page(self, event, result=None):
+        """The page gets the result from `Rosebush.send` or `Rosebush.sendFile`. Move a file before you answer, or it is gone."""
+        self.send("answer-page", call=event["call"], result=result)
+
+    def refuse_page(self, event, error):
+        """The page shows this to whoever uses it."""
+        self.send("answer-page", call=event["call"], error=error)
+
+    def close_page(self, page):
+        self.send("close-page", page=page["page"])
+
+    def receive_file(self, title="Send a file", extensions=(), text="", folder=DATA, check=None):
+        """Shows a QR code for a page where a phone can send a file, such as app.receive_file("Music", ["mp3", "flac"]).
+        Returns its path in `folder`, or `None` if someone closed the code. `check(path)` can raise `ValueError` with
+        what is wrong with the file, and then the phone can send another one."""
+        page = self.ask("open-page", title=title, text=text, extensions=list(extensions))
+        events = queue.Queue()
+        with self._lock:
+            self._last += 1
+            number = self._last
+        self._pages[page["page"]] = self._waiting[number] = events
+        ends = tuple("." + extension.lower().lstrip(".") for extension in extensions)
+        try:
+            self._write({"type": "dialog", "ref": number, "title": title, "qr": page["address"], "buttons": ["Cancel"],
+                         "text": "Scan this with a phone in the same network, and choose a file there."})
+            while True:
+                event = events.get()
+                if event["type"] == "failed":
+                    raise Refused(event["error"])
+                if event["type"] != "page-message":
+                    return None
+                file = event.get("file")
+                if not file or (ends and not file["name"].lower().endswith(ends)):
+                    self.refuse_page(event, "This has to be one of these: " + ", ".join(ends) if ends else "Choose a file.")
+                    continue
+                try:
+                    if check:
+                        check(file["path"])
+                    os.makedirs(folder, exist_ok=True)
+                    path = _free(os.path.join(folder, file["name"]))
+                    shutil.move(file["path"], path)
+                except (ValueError, OSError) as error:
+                    self.refuse_page(event, str(error))
+                    continue
+                self.ask("answer-page", call=event["call"], result=None)
+                return path
+        finally:
+            self._pages.pop(page["page"], None)
+            if self._waiting.pop(number, None):
+                self.close_dialog()
+            self.close_page(page)
+
     def set_entities(self, *entities):
         """Offers these to Home Assistant, in place of all earlier ones. See `entity`."""
         self.ask("set-entities", entities=list(entities))
@@ -240,6 +311,16 @@ def entity(kind, id, name, **more):
     """`kind` is sensor, binary-sensor, text-sensor, switch, number, select or button.
     More: icon, unit, class (use class_), decimals, min, max, step, options, state."""
     return {"type": kind, "id": id, "name": name, **_clean(more)}
+
+
+def _free(path):
+    """This path, or one like "name (2).png" if there is such a file already."""
+    start, end = os.path.splitext(path)
+    count = 1
+    while os.path.exists(path):
+        count += 1
+        path = f"{start} ({count}){end}"
+    return path
 
 
 # The toolkit. Every part takes these as well: width, height, grow, align, color, style, disabled.
@@ -290,6 +371,11 @@ def icon(name, **more):
 
 def image(src, **more):
     return node("image", src=src, **more)
+
+
+def qr_code(text, **more):
+    """For the camera of a phone. White, square, and best at least 200 wide."""
+    return node("qr-code", text=text, **more)
 
 
 CONTROLS = ("play", "seek", "time", "sound", "full-screen")
