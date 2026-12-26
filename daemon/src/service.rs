@@ -1,5 +1,6 @@
 //! Holds the parts together and serves the displays that connect to the socket.
 use crate::apps::{Apps, Message};
+use crate::film;
 use crate::settings::Settings;
 use crate::sendspin::{self, Sendspin};
 use crate::upload::Upload;
@@ -7,7 +8,7 @@ use crate::voice::{self, AppEntity, AppSound, Dictated, Satellite, Speaker};
 use crate::{logging, relocate};
 use crate::remote::{self, Music, OwnMusic};
 use rosebush_protocol::apps::{AppInfo, DialogRequest, Node};
-use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoicePhase, VoiceState, Volumes, WakeWord, from_line, socket_path, to_line, write_private};
+use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoicePhase, VoiceState, Volumes, WakeWord, film_socket_path, from_line, socket_path, to_line, write_private};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, DirBuilder};
@@ -107,6 +108,8 @@ pub struct Service {
     displays: Mutex<Displays>,
     /// What Home Assistant plays here by its address.
     own_music: Mutex<Option<OwnMusic>>,
+    /// The videos that are heard, by number, and the last number.
+    films: Mutex<(u64, Vec<(u64, UnixStream)>)>,
     apps: Apps,
 }
 
@@ -119,11 +122,12 @@ impl Service {
     /// With the data in another folder than the sockets.
     pub fn start_in(folder: &Path, home: &Path) -> std::result::Result<Arc<Self>, Box<dyn std::error::Error>> {
         let listener = listen(&socket_path(home))?;
+        let films = listen(&film_socket_path(home))?;
         let settings = Settings::load(folder).map_err(|error| format!("Could not read the settings: {error}"))?;
         let (lines, log) = mpsc::channel();
         logging::init(&settings.log_level, lines);
         let (apps, host) = Apps::new(folder, home).map_err(|error| format!("Could not open the folder of the apps: {error}"))?;
-        let service = Arc::new(Self { folder: folder.to_owned(), home: home.to_owned(), moving: AtomicBool::default(), settings: Mutex::new(settings), satellite: Mutex::default(), sendspin: Mutex::default(), ducked: Arc::default(), chiming: AtomicBool::default(), upload: Mutex::default(), displays: Mutex::default(), own_music: Mutex::default(), apps });
+        let service = Arc::new(Self { folder: folder.to_owned(), home: home.to_owned(), moving: AtomicBool::default(), settings: Mutex::new(settings), satellite: Mutex::default(), sendspin: Mutex::default(), ducked: Arc::default(), chiming: AtomicBool::default(), upload: Mutex::default(), displays: Mutex::default(), own_music: Mutex::default(), films: Mutex::default(), apps });
 
         let logged = service.clone();
         thread::spawn(move || {
@@ -143,6 +147,13 @@ impl Service {
         if remote.enabled && let Err(error) = remote::start(service.clone(), remote) {
             log::error!("{error}");
         }
+        let heard = service.clone();
+        thread::spawn(move || {
+            for stream in films.incoming().filter_map(Result::ok) {
+                let service = heard.clone();
+                thread::spawn(move || service.play_film(stream));
+            }
+        });
         let served = service.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
@@ -571,12 +582,16 @@ impl Service {
 
     /// From Sendspin.
     pub(crate) fn show_playback(&self, state: PlaybackState) {
-        let (changed, outplayed) = {
+        let (changed, starts, outplayed) = {
             let mut displays = self.displays.lock().unwrap();
-            let outplayed = state.playing && !displays.sendspin.playing && displays.app_music.is_some();
+            let starts = state.playing && !displays.sendspin.playing;
+            let outplayed = starts && displays.app_music.is_some();
             displays.sendspin = state;
-            (displays.update_playback(), outplayed)
+            (displays.update_playback(), starts, outplayed)
         };
+        if starts {
+            self.end_films();
+        }
         if outplayed {
             // The newest music wins.
             self.apps.tell(Message::Outplayed);
@@ -645,6 +660,33 @@ impl Service {
         };
         if let Some(state) = changed {
             self.tell_satellite(|satellite| satellite.show_playback(state));
+        }
+    }
+
+    /// Plays the sound of a video until the display or other music ends it.
+    fn play_film(&self, stream: UnixStream) {
+        let Ok(ender) = stream.try_clone() else { return };
+        let (film, source) = film::film();
+        // The newest music wins.
+        self.apps.tell(Message::Outplayed);
+        self.pause_sendspin();
+        let number = {
+            let mut films = self.films.lock().unwrap();
+            films.0 += 1;
+            let number = films.0;
+            films.1.push((number, ender));
+            number
+        };
+        // Without a satellite this drops the source, which ends the film as well.
+        self.tell_satellite(|satellite| satellite.play_film(source));
+        film.feed(stream);
+        self.films.lock().unwrap().1.retain(|(other, _)| *other != number);
+    }
+
+    /// Other music starts. The videos go on without their sound.
+    pub(crate) fn end_films(&self) {
+        for (_, stream) in self.films.lock().unwrap().1.drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
         }
     }
 

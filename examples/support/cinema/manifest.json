@@ -1,0 +1,9 @@
+{
+  "id": "cinema",
+  "name": "Cinema",
+  "version": "1.0",
+  "api": 1,
+  "daemons": [{ "name": "main", "run": { "any": ["python3", "main.py"] } }],
+  "permissions": ["audio"],
+  "widgets": [{ "id": "clip", "name": "Clip", "size": "small" }]
+}

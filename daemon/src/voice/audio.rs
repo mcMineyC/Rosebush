@@ -1,5 +1,6 @@
 //! Microphone and speaker.
 use super::Event;
+use crate::film::FilmSound;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
 use rodio::buffer::SamplesBuffer;
@@ -182,6 +183,8 @@ pub struct Speaker {
     voice: Player,
     music: Player,
     chime: Player,
+    /// The sound of videos, as loud as the music.
+    films: Vec<Player>,
     music_volume: f32,
     ducked: bool,
 }
@@ -196,11 +199,13 @@ impl Speaker {
         let mut sink = sink.map_err(|error| format!("Could not open the speaker: {error}"))?;
         sink.log_on_drop(false);
         let player = || Player::connect_new(sink.mixer());
-        Ok(Self { voice: player(), music: player(), chime: player(), _sink: sink, music_volume: 1., ducked: false })
+        Ok(Self { voice: player(), music: player(), chime: player(), films: Vec::new(), _sink: sink, music_volume: 1., ducked: false })
     }
 
     fn apply_music_volume(&self) {
-        self.music.set_volume(if self.ducked { self.music_volume * DUCKED } else { self.music_volume });
+        let volume = if self.ducked { self.music_volume * DUCKED } else { self.music_volume };
+        self.music.set_volume(volume);
+        self.films.iter().for_each(|film| film.set_volume(volume));
     }
 
     pub fn set_volumes(&mut self, voice: f32, music: f32) {
@@ -270,6 +275,14 @@ impl Speaker {
         self.music.append(music);
         self.music.play();
         Ok(length)
+    }
+
+    pub fn play_film(&mut self, sound: FilmSound) {
+        self.films.retain(|film| !film.empty());
+        let film = Player::connect_new(self._sink.mixer());
+        film.append(sound);
+        self.films.push(film);
+        self.apply_music_volume();
     }
 
     pub fn music(&self) -> &Player {

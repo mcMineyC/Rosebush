@@ -1,5 +1,5 @@
 //! What the display (`rosebud`) and the service behind it (`rosebush`) say to each other:
-//! one JSON object per line over a unix socket. Sound never crosses it.
+//! one JSON object per line over a unix socket. The sound of videos has a socket of its own.
 pub mod apps;
 
 use apps::{AppCommand, AppInfo, DialogRequest, Node};
@@ -10,7 +10,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Goes up when old and new programs no longer understand each other.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// From the display to the service.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -323,6 +323,14 @@ pub fn home_directory() -> PathBuf {
 pub fn socket_path(home: &Path) -> PathBuf {
     home.join("run/rosebush.sock")
 }
+
+/// Takes the sound of one video for each connection: signed 16-bit samples in the byte order of the computer, `FILM_RATE` a second for
+/// each of two channels, as they should be heard. `rosebush` closes the connection when other music takes the place of the video.
+pub fn film_socket_path(home: &Path) -> PathBuf {
+    home.join("run/film.sock")
+}
+
+pub const FILM_RATE: u32 = 48_000;
 
 /// Replaces a file in one step. Only its owner can read it.
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<()> {

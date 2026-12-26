@@ -8,6 +8,7 @@ mod wake;
 
 use crate::Service;
 use crate::apps::Sounding;
+use crate::film::FilmSound;
 use crate::remote::OwnMusic;
 use api::{Connection, kind};
 use audio::{Block, Microphone};
@@ -162,6 +163,7 @@ pub enum Event {
     PlayAddress(String),
     PlayAppSound(AppSound),
     StopAppSound(u64),
+    PlayFilm(FilmSound),
     /// Speaks for an app: address and text.
     Say(String, String),
     /// An app wants to hear one sentence.
@@ -266,6 +268,10 @@ impl Satellite {
 
     pub fn play_app_sound(&self, sound: AppSound) {
         let _ = self.events.send(Event::PlayAppSound(sound));
+    }
+
+    pub fn play_film(&self, sound: FilmSound) {
+        let _ = self.events.send(Event::PlayFilm(sound));
     }
 
     pub fn stop_app_sound(&self, number: u64) {
@@ -507,6 +513,7 @@ impl Engine {
                     Ok(_) => {
                         self.end_app_sound();
                         self.media_playing = true;
+                        self.service.end_films();
                         if self.sendspin.playing {
                             self.service.control_playback(PlaybackCommand::Pause);
                         }
@@ -524,6 +531,16 @@ impl Engine {
             }
             Event::PlayAddress(address) => self.play_address(address),
             Event::PlayAppSound(sound) => self.play_app_sound(sound),
+            Event::PlayFilm(sound) => {
+                match self.speaker() {
+                    Ok(speaker) => {
+                        speaker.music().pause();
+                        speaker.play_film(sound);
+                    }
+                    Err(error) => log::error!("{error}"),
+                }
+                self.update_media();
+            }
             Event::StopAppSound(number) => {
                 if self.app_sound == Some(number) {
                     if let Some(speaker) = &self.speaker {

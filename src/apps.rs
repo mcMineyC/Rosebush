@@ -4,6 +4,7 @@ use crate::daemon::Daemon;
 use crate::embed::{self, Frame, Look, Properties};
 use crate::files;
 use crate::layout::{self, Pictures};
+use crate::video::Videos;
 use crate::{AppDialog, AppEntry, AppNode, AppView, AppWidget, Apps as Screen, FilePlace, FileRow, MainWindow, Setup};
 use rosebush_protocol::Request;
 use rosebush_protocol::apps::{AppCommand, AppInfo, AppStatus, DialogRequest, Field, Kind, MAIN_VIEW, Node, SETTINGS_VIEW, SlintView, WidgetSize};
@@ -127,11 +128,16 @@ pub struct Apps {
     state: RefCell<State>,
     look: RefCell<Option<Look>>,
     album: Album,
+    videos: Rc<Videos>,
 }
 
 impl Apps {
     pub fn start(ui: &MainWindow, daemon: Rc<Daemon>) -> Rc<Self> {
-        let apps = Rc::new(Self { ui: ui.as_weak(), daemon, state: RefCell::default(), look: RefCell::default(), album: Album::default() });
+        let tell = daemon.clone();
+        let videos = Videos::new(ui, move |(app, view), id, value| {
+            tell.send(&Request::App { app: app.clone(), command: AppCommand::Input { view: view.clone(), id: id.to_owned(), value } });
+        });
+        let apps = Rc::new(Self { ui: ui.as_weak(), daemon, state: RefCell::default(), look: RefCell::default(), album: Album::default(), videos });
         let screen = ui.global::<Screen>();
         macro_rules! on {
             ($callback:ident, |$apps:ident $(, $argument:ident)*| $body:expr) => {{
@@ -600,7 +606,9 @@ impl Apps {
             }
             None => {}
         }
+        self.videos.take(place, state.roots.get(place));
         let Some(root) = state.roots.get(place) else {
+            self.videos.refresh();
             content.message = match place.1.as_str() {
                 MAIN_VIEW => "This app has nothing to show yet.",
                 SETTINGS_VIEW => "Its settings are here while the app runs.",
@@ -616,7 +624,11 @@ impl Apps {
             _ if root.kind == Kind::Card => 0.,
             _ => WIDGET_PADDING,
         };
-        let (rows, needed) = layout::arrange(root, width, height, padding, &self.album);
+        let (mut rows, needed) = layout::arrange(root, width, height, padding, &self.album);
+        for row in rows.iter_mut().filter(|row| row.kind == "video") {
+            row.video = self.videos.slot(place, &row.id, (row.width, row.height));
+        }
+        self.videos.refresh();
         let nodes = state.nodes.entry(place.clone()).or_default();
         update(nodes, rows);
         (content.nodes, content.nodes_height) = (ModelRc::from(nodes.clone()), needed);
@@ -672,6 +684,7 @@ impl Apps {
             open.insert((own_settings.into(), SETTINGS_VIEW.into()), SETTINGS);
         }
         let before = std::mem::replace(&mut self.state.borrow_mut().open, open.clone());
+        self.videos.follow(open.keys().cloned().collect(), |place| self.state.borrow().roots.contains_key(place));
         for ((app, view), _) in before.iter().filter(|(place, _)| !open.contains_key(*place)) {
             self.send(app, AppCommand::Closed { view: view.clone() });
         }

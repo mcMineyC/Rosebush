@@ -8,7 +8,7 @@ user="${SUDO_USER:-}"
 if [ -z "$user" ] || [ "$user" = root ]; then echo "Run with sudo from your normal account."; exit 1; fi
 
 apt-get update
-apt-get install -y libgbm1 libegl1 libgles2 libgl1-mesa-dri libinput10 libudev1 libxkbcommon0 xkb-data libfontconfig1 libasound2 libstdc++6 python3
+apt-get install -y libgbm1 libegl1 libgles2 libgl1-mesa-dri libinput10 libudev1 libxkbcommon0 xkb-data libfontconfig1 libasound2 libstdc++6 python3 ffmpeg
 # For the hardware of apps. The service would not start with a group that does not exist.
 groups=audio
 for group in gpio i2c spi dialout plugdev; do

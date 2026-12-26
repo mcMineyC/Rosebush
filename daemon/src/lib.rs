@@ -4,6 +4,7 @@
 mod apps;
 mod logging;
 mod artwork;
+mod film;
 mod relocate;
 mod remote;
 mod sendspin;

@@ -234,6 +234,7 @@ These open a window and touch it by themselves. Leave it alone meanwhile.
     cargo run --example e2e_check -- screenshots
     PYTHON=<python with aioesphomeapi> cargo run --example voice_check -- screenshots
     PYTHON=<python with aioesphomeapi> cargo run --example apps_check -- screenshots
+    cargo run --example video_check -- screenshots -NSAppSleepDisabled YES
     PYTHON=<python with aioesphomeapi and aiosendspin[server]> cargo run --example sendspin_check -- screenshots
 
 - `ui_check` uses sample data, `e2e_check` a stand-in Home Assistant.
@@ -241,5 +242,6 @@ These open a window and touch it by themselves. Leave it alone meanwhile.
 - `voice_check` uses Home Assistant's own ESPHome library as the other side. It needs macOS, ffmpeg and
   [BlackHole 2ch](https://existential.audio/blackhole/).
 - `apps_check` installs and uses the example app, and needs the same things.
+- `video_check` plays videos in the view of an app. It needs ffmpeg, and BlackHole on macOS, so it cannot run together with those either.
 - `sendspin_check` uses Music Assistant's Sendspin library as the server and needs the same things.
   Do not run it together with `voice_check`: both play into BlackHole. The same goes for `apps_check`.

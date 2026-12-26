@@ -39,7 +39,7 @@ def command(event):
 
 app.set_entities(rosebush.entity("select", "mode", "Mode", options=["Quiet", "Bright"], state="Quiet"))
 app.set_properties("State", level=0.5)
-app.show(rosebush.column(rosebush.button("ask", "Ask"), rosebush.image("icon.png")))
+app.show(rosebush.column(rosebush.button("ask", "Ask"), rosebush.image("icon.png"), rosebush.video("film", "icon.png", ("play", "sound")), rosebush.video("live", "https://example.org/a.m3u8")))
 app.run()
 "#;
 
@@ -111,6 +111,9 @@ fn an_app_lives_its_whole_life() {
     let view = display.wait_for_view();
     assert_eq!(view.children[0].text, "Ask");
     assert!(view.children[1].src.starts_with('/'), "pictures get their whole path");
+    let film = &view.children[2];
+    assert!(film.src.starts_with('/') && film.muted && film.controls == [Control::Play], "it may not be heard");
+    assert_eq!(view.children[3].src, "https://example.org/a.m3u8");
 
     // A display that connects later sees the same.
     assert_eq!(Display::connect(&folder).wait_for_view(), view);

@@ -86,6 +86,10 @@ four entities, a dialog, speech both ways and notifications:
 [examples/apps/alarm](../examples/apps/alarm) is an alarm clock: its page is a Slint file, it keeps time by itself, plays a sound it made, and asks a question on the
 screen that Home Assistant can answer too.
 
+[examples/apps/frigate](../examples/apps/frigate) shows the cameras of a [Frigate](https://frigate.video) server and its events. One camera is a [live video](#videos):
+the app signs in to the server and hands the stream on at an address of its own. All cameras together are pictures, files that it writes again every second under
+the same name, only while someone looks.
+
 ## How it works
 
     app's programs  <-- run/apps.sock -->  rosebush (service)  <-- run/rosebush.sock -->  rosebud (display)
@@ -210,7 +214,7 @@ The person sees them before the app starts. A request without its permission fai
 | --- | --- |
 | `home` | `watch-states`, `call-service` |
 | `entities` | `set-entities`, `set-state` |
-| `audio` | `play`, `control-playback`, `now-playing`, `speak` |
+| `audio` | `play`, `control-playback`, `now-playing`, `speak`, and the sound of [videos](#videos) |
 | `volume` | `set-volumes` |
 | `microphone` | `transcribe` |
 | `notifications` | `notify`, `clear-notification` |
@@ -483,6 +487,7 @@ column(
 | `text` | `text`, `style`: `display`, `headline`, `title`, `body` (usual) or `label` | |
 | `icon` | `icon` | |
 | `image` | `src`, `style`: rounded and whole (usual), `cover` to fill its place, or `plain` for square corners | `null`, if it has an `id` |
+| `video` | `src`, `controls`, `playing`, `muted`, `position`, `repeat`, `live`, `style` as for `image`. See [Videos](#videos). | what happened to it, or `null` for a tap |
 | `button` | `text`, `icon`, `style`: `filled` (usual), `tonal`, `outlined` or `text` | `null` |
 | `icon-button` | `icon`, `style`: `tonal` (usual) and those of buttons | `null` |
 | `switch` | `text`, `detail`, `on` | `true` or `false` |
@@ -511,9 +516,61 @@ in the app's folder or its data folder. A picture with the same name is read aga
 ### How it is laid out
 
 - A column makes its children as wide as itself, except icons, buttons and circles. With `align`, they are as wide as they need to be.
-- A row gives what is left over to cards, columns, tiles, sliders, text fields and list items in equal parts, and centres the others vertically.
+- A row gives what is left over to cards, columns, tiles, videos, sliders, text fields and list items in equal parts, and centres the others vertically.
 - A view fills its place, and scrolls when it is too long. In a widget, a `card` as the root is the widget itself.
 - What someone changes is shown at once. The next `show` decides what stays, so send one after every `input`.
+
+### Videos
+
+A video needs an `id`. Without `controls`, there is only the picture:
+
+```json
+{"type": "video", "id": "clip", "src": "clip.mp4", "repeat": true, "muted": true}
+```
+
+`controls` names what people can do. They appear in a bar at the bottom, which goes after four seconds and comes back with a tap:
+
+```json
+{"type": "video", "id": "film", "src": "film.mp4", "grow": 1, "controls": ["play", "seek", "time", "sound", "full-screen"]}
+```
+
+| Control | |
+| --- | --- |
+| `play` | Pauses and goes on. After the end, it starts again. |
+| `seek` | A bar for the position. Not for live streams, or while the length is unknown. |
+| `time` | The position and the length, or "Live". |
+| `sound` | Mutes and unmutes. |
+| `full-screen` | Fills the screen, and goes back. |
+
+In Python, `CONTROLS` has them all:
+
+```python
+video("film", "film.mp4", CONTROLS, grow=1)
+video("door", "rtsp://192.168.1.20/stream", ("sound", "full-screen"), live=True, muted=True)
+```
+
+- `src` is a file, as for a picture, or an address with `http`, `https`, `rtsp` or `rtsps`. If a stream needs more than an address, such as a session, the app can
+  serve it itself at `http://127.0.0.1` and a port of its own, as the Frigate app does. A password in an address is visible to other users of the computer in the list of processes.
+- `playing` (`true`), `muted` (`false`) and `position` in seconds (0) say how it starts. Later they only count when they differ from the `show` before, so showing the view again
+  does not undo what someone did with the controls. To pause a video that someone may have started again, send `true` and then `false`.
+- `repeat` starts it again at the end.
+- `live` is for streams that go on now. They are shown with as little delay as possible, and are connected again when they break off. What was missed during a pause is gone.
+- The height is 9/16 of the width unless `height` or `grow` says otherwise.
+
+The app hears an `input` with the `id` of the video when it plays, pauses, ends or fails, and when someone mutes it or moves to another position:
+
+```json
+{"type": "input", "view": "main", "id": "film", "value": {"state": "paused", "position": 12.4, "length": 60.0, "muted": false}}
+```
+
+`state` is `playing`, `paused`, `ended` or `failed`, which comes with an `error`. `length` is `null` while it is unknown. A tap on a video without controls sends `null` instead.
+
+Videos only play while someone sees them; otherwise they wait where they are. Their sound needs the permission `audio`. Without it they are muted and have no `sound` control.
+It is as loud as music, and stops the music. When music starts, the video goes on without its sound. The display does not go back to For you while a video plays, except when it is
+live or repeats.
+
+[ffmpeg](https://ffmpeg.org) decodes them, so nearly every format works, but the processor does all the work. Pictures are made as small as their place, at most 1280 × 720, with up to 30 in a second.
+For a Raspberry Pi 3, prefer H.264 with 720p or less. That has not been measured on one yet. Views in Slint cannot show videos.
 
 ## Views in Slint
 
@@ -624,7 +681,7 @@ Slint files have `Rosebush.use-24-hour` and `Rosebush.week-starts-on-monday`.
 | `ROSEBUSH_DATA` | `rosebush.DATA` | What only this app needs. It goes when the app is uninstalled. |
 | `ROSEBUSH_FILES` | `rosebush.FILES` | What other apps or the person can use as well, such as music, pictures and downloads. It stays. |
 
-Read and write both like any folder; neither needs a permission. `play`, covers and pictures take files from both, and from the unpacked app.
+Read and write both like any folder; neither needs a permission. `play`, covers, pictures and videos take files from both, and from the unpacked app.
 Put your files into a folder of their own in the shared one, and do not replace files of others.
 
 The person can move all data to another folder in Settings, Storage. The app then starts anew with other paths, so save
@@ -708,7 +765,7 @@ What already works on Android is an app's entities: the phone sees them through 
 Permissions decide what Rosebush does for an app. They are **not** a sandbox. The programs run as the same user as Rosebush. A malicious app could read that user's
 files, including `settings.json` with Home Assistant's access token, and use the network without asking. Only drop apps that you trust, as you would with any program.
 
-What Rosebush does see to: apps never get the token through the protocol, zip files cannot write outside their folder, pictures and sounds come only from the app's own folders and the shared one,
+What Rosebush does see to: apps never get the token through the protocol, zip files cannot write outside their folder, files for pictures, videos and sounds come only from the app's own folders and the shared one,
 other users of the computer cannot connect, dialogs carry the name of the app, and the microphone never opens without the listening screen.
 
 ## Limits
@@ -721,6 +778,7 @@ other users of the computer cannot connect, dialogs carry the name of the app, a
 | Waiting messages | 512 |
 | Entities | 100 |
 | Sound, cover | 64 MiB, 8 MiB |
+| Videos | 4 playing at a time |
 | Dialog | one at a time, 3 buttons |
 | Views on the way to the display | 20 a second |
 
@@ -736,5 +794,6 @@ other users of the computer cannot connect, dialogs carry the name of the app, a
 | "The manifest does not ask for the permission …" | Add it to `permissions` and drop the app again. Someone has to allow it. |
 | "Turn on the voice satellite …" | Sound, speech and entities need Settings, Voice. |
 | "Home Assistant is not set up" | Settings, Network has no address or token. |
-| "There is no picture …" | `src` is not in the app's folder or data folder. The rest of the view is shown. |
+| "There is no picture or video …" | `src` is not in the app's folder or data folder. The rest of the view is shown. |
+| "This video does not play" | The log and the `error` of its `input` say more. "ffmpeg is not installed" needs `sudo apt install ffmpeg`. |
 | "crashed" | Six failures in a row. The log has what the program said. |

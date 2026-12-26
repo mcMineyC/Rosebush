@@ -16,6 +16,7 @@ pub mod presets;
 pub mod settings;
 pub mod sync;
 pub mod theme;
+mod video;
 mod visibility;
 
 slint::include_modules!();

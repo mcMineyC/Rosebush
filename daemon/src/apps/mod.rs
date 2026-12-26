@@ -9,7 +9,7 @@ use crate::voice::{self, AppEntity, AppSound};
 use home::{Access, Watch};
 use package::Folders;
 use process::{Process, Surroundings};
-use rosebush_protocol::apps::{API, AppCommand, AppEvent, AppInfo, AppRequest, AppStatus, DialogRequest, Entity, EntityKind, Format, MAIN_VIEW, Manifest, Node, Permission, PlayingState, SETTINGS_VIEW, Track, socket_path};
+use rosebush_protocol::apps::{API, AppCommand, AppEvent, AppInfo, AppRequest, AppStatus, Control, DialogRequest, Entity, EntityKind, Format, Kind, MAIN_VIEW, Manifest, Node, Permission, PlayingState, SETTINGS_VIEW, Track, is_video_address, socket_path};
 use rosebush_protocol::{PlaybackCommand, PlaybackState, Volumes, to_line, write_private};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -650,8 +650,13 @@ impl Host {
                 }
                 root.check()?;
                 let mut missing = None;
+                let may_sound = known.manifest.permissions.contains(&Permission::Audio);
                 root.visit(&mut |node| {
-                    if !node.src.is_empty() {
+                    if node.kind == Kind::Video && !may_sound {
+                        node.muted = true;
+                        node.controls.retain(|control| *control != Control::Sound);
+                    }
+                    if !node.src.is_empty() && !(node.kind == Kind::Video && is_video_address(&node.src)) {
                         match self.folders.resolve(app, &node.src) {
                             Some(path) => node.src = path.to_string_lossy().into_owned(),
                             None => missing = Some(std::mem::take(&mut node.src)),
@@ -661,7 +666,7 @@ impl Host {
                 known.views.insert(view.clone());
                 self.changed_views.insert((app.to_owned(), view), root);
                 if let Some(missing) = missing {
-                    return Err(format!("There is no picture \"{missing}\" in the app's folders"));
+                    return Err(format!("There is no picture or video \"{missing}\" in the app's folders"));
                 }
             }
             AppRequest::SetProperties { global, values } => service.show_app_properties(app.to_owned(), global, values),
@@ -836,6 +841,7 @@ impl Host {
         }
         self.yield_music(service);
         service.pause_sendspin();
+        service.end_films();
         if !service.play_app_sound(AppSound { number, title: load.state.title.clone(), data: load.data, repeat: load.repeat }) {
             return Err("Turn on the voice satellite in Settings, Voice. It owns the speaker".into());
         }
@@ -865,6 +871,7 @@ impl Host {
         }
         if state.playing && !self.playing.as_ref().is_some_and(|playing| playing.state.playing) {
             service.pause_sendspin();
+            service.end_films();
         }
         let image = self.playing.take().filter(|playing| own && playing.cover == track.cover).map(|playing| playing.image);
         if image.is_none() {

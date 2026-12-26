@@ -198,9 +198,26 @@ pub struct Node {
     /// "start", "center" or "end".
     #[serde(skip_serializing_if = "String::is_empty")]
     pub align: String,
-    /// A picture: a file in the app's folder or its data folder.
+    /// A picture: a file in the app's folder or its data folder. For a "video" also an address.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub src: String,
+    /// What people can do with a "video". Without any, it has no controls at all.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<Control>,
+    /// Whether a "video" plays. People can change this and the next two as well, so they matter only when the app changes them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playing: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+    /// In seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<f32>,
+    /// A "video" that begins again at its end.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub repeat: bool,
+    /// A "video" that happens now, such as a camera.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -253,6 +270,26 @@ pub enum Kind {
     LevelTile,
     ListItem,
     Progress,
+    /// Plays the film in `src`.
+    Video,
+}
+
+/// A part of the bar at the bottom of a "video".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Control {
+    Play,
+    /// A slider for the position.
+    Seek,
+    /// The position and the length in numbers.
+    Time,
+    Sound,
+    FullScreen,
+}
+
+/// Whether a "video" plays this from the network. Everything else is a file.
+pub fn is_video_address(src: &str) -> bool {
+    ["http://", "https://", "rtsp://", "rtsps://"].iter().any(|start| src.starts_with(start))
 }
 
 impl Node {
@@ -266,8 +303,25 @@ impl Node {
     pub fn check(&self) -> Result<(), String> {
         match self.measure(1)? {
             count if count > MAX_NODES => Err(format!("A view can have {MAX_NODES} parts at most, and this one has {count}")),
-            _ => Ok(()),
+            _ => self.check_videos(),
         }
+    }
+
+    /// The display knows a video by its id, so that it goes on when the view is shown again.
+    fn check_videos(&self) -> Result<(), String> {
+        fn collect<'a>(node: &'a Node, ids: &mut Vec<&'a str>) -> Result<(), String> {
+            if node.kind == Kind::Video {
+                if node.id.is_empty() {
+                    return Err("A video needs an \"id\"".into());
+                }
+                if ids.contains(&node.id.as_str()) {
+                    return Err(format!("Two videos have the id \"{}\"", node.id));
+                }
+                ids.push(&node.id);
+            }
+            node.children.iter().try_for_each(|child| collect(child, ids))
+        }
+        collect(self, &mut Vec::new())
     }
 
     pub fn visit(&mut self, change: &mut impl FnMut(&mut Node)) {
@@ -514,6 +568,15 @@ mod tests {
         assert_eq!(manifest.daemons[0].command("linux-aarch64").unwrap(), ["bin/lamp"]);
         assert_eq!(manifest.daemons[0].command("macos-x86_64").unwrap(), ["python3", "main.py"]);
         assert_eq!(DaemonEntry { name: "x".into(), run: [("linux-arm".into(), vec!["x".into()])].into() }.command("linux-aarch64"), None);
+    }
+
+    #[test]
+    fn every_video_has_a_name_of_its_own() {
+        let check = |children: Value| serde_json::from_value::<Node>(json!({"children": children})).unwrap().check();
+        assert_eq!(check(json!([{"type": "video", "id": "a", "controls": ["play", "full-screen"]}, {"type": "row", "children": [{"type": "video", "id": "b"}]}])), Ok(()));
+        assert!(check(json!([{"type": "video"}])).is_err());
+        assert!(check(json!([{"type": "video", "id": "a"}, {"type": "row", "children": [{"type": "video", "id": "a"}]}])).is_err());
+        assert!(is_video_address("rtsp://camera/1") && !is_video_address("file:///etc/passwd") && !is_video_address("concat:a|b"));
     }
 
     #[test]

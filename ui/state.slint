@@ -398,7 +398,7 @@ export global Keyboard {
 // One part of an app's view, with the place that `src/layout.rs` worked out for it.
 export struct AppNode {
     // "box", "divider", "text", "glyph", "image", "button", "icon-button", "switch", "slider", "text-field", "pill",
-    // "tile", "level-tile", "list-item", "progress" or "circle".
+    // "tile", "level-tile", "list-item", "progress", "circle" or "video".
     kind: string,
     id: string,
     x: length, y: length, width: length, height: length,
@@ -410,6 +410,22 @@ export struct AppNode {
     size: length, weight: int,
     value: float, minimum: float, maximum: float,
     on: bool, enabled: bool,
+    // For a "video": its place in `Apps.videos`, counted from 1.
+    video: int,
+}
+
+// A video in an app's view, as `src/video.rs` plays it.
+export struct AppVideo {
+    // Which one it is.
+    key: string,
+    // The latest one.
+    picture: image,
+    playing: bool, loading: bool, muted: bool, live: bool,
+    // In seconds. The length is 0 while it is unknown.
+    position: float, length: float,
+    problem: string,
+    // Which controls it has.
+    can-play: bool, can-seek: bool, shows-time: bool, can-mute: bool, can-fill: bool,
 }
 
 // What an app shows in one place: parts, a component from its own Slint files, or a message.
@@ -491,6 +507,14 @@ export global Apps {
     in-out property <string> files-note;
     in-out property <[FilePlace]> places;
     callback browse(folder: string);
+
+    in-out property <[AppVideo]> videos;
+    // The one that fills the screen, counted from 1, or 0.
+    in-out property <int> full-video;
+    // One plays that has an end, so the display should not go back to its first page.
+    in-out property <bool> video-plays;
+    // "play" and "mute" change that, and "seek" goes to the value in seconds.
+    callback control-video(video: int, action: string, value: float);
 
     // What someone did to a part of a view.
     callback tapped(app: string, view: string, id: string);

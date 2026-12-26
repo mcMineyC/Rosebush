@@ -106,7 +106,7 @@ fn stretches(node: &Node) -> bool {
 fn share(node: &Node) -> f32 {
     let usual = match node.kind {
         _ if node.width.is_some() => 0.,
-        Kind::Column | Kind::Row | Kind::Grid | Kind::Card | Kind::Spacer | Kind::Slider | Kind::TextField | Kind::Tile | Kind::LevelTile | Kind::ListItem => 1.,
+        Kind::Column | Kind::Row | Kind::Grid | Kind::Card | Kind::Spacer | Kind::Slider | Kind::TextField | Kind::Tile | Kind::LevelTile | Kind::ListItem | Kind::Video => 1.,
         Kind::Progress if node.style != "circle" => 1.,
         Kind::Switch if !node.text.is_empty() => 1.,
         _ => 0.,
@@ -143,6 +143,7 @@ impl Layout<'_> {
             }
             Kind::Icon => 24.,
             Kind::Image => self.picture_width(node),
+            Kind::Video => node.height.map_or(320., |height| height * 16. / 9.),
             Kind::Button => (text_width(&node.text, 16., 500) + if node.icon.is_empty() { 48. } else { 76. }).ceil(),
             Kind::IconButton => 48.,
             Kind::Switch if node.text.is_empty() => 52.,
@@ -178,6 +179,7 @@ impl Layout<'_> {
             }
             Kind::Icon => width,
             Kind::Image => 160.,
+            Kind::Video => width * 9. / 16.,
             Kind::Button | Kind::IconButton => 48.,
             Kind::Switch if node.text.is_empty() => 32.,
             Kind::Switch => 52.,
@@ -194,8 +196,13 @@ impl Layout<'_> {
         if stretches(child) && (node.align.is_empty() || child.kind == Kind::Text) { width } else { self.width(child, width) }
     }
 
+    /// In a column. A video that grows can also be flatter than usual, or it would not fit below anything else.
+    fn height_in_column(&self, child: &Node, width: f32) -> f32 {
+        if child.kind == Kind::Video && child.height.is_none() && child.grow.is_some_and(|grow| grow > 0.) { 160. } else { self.height(child, width) }
+    }
+
     fn column_height(&self, node: &Node, width: f32) -> f32 {
-        let children = node.children.iter().map(|child| self.height(child, self.child_width(node, child, width)));
+        let children = node.children.iter().map(|child| self.height_in_column(child, self.child_width(node, child, width)));
         children.sum::<f32>() + gap(node) * node.children.len().saturating_sub(1) as f32
     }
 
@@ -279,7 +286,7 @@ impl Layout<'_> {
         let mut y = area.y;
         for child in &node.children {
             let width = self.child_width(node, child, area.width);
-            let height = self.height(child, width) + if shares > 0. { more * share(child) / shares } else { 0. };
+            let height = self.height_in_column(child, width) + if shares > 0. { more * share(child) / shares } else { 0. };
             let mut place = Area { x: area.x + shift(&node.align, area.width - width), y, width, height };
             if child.kind == Kind::Divider {
                 place.height = 1.;
@@ -309,6 +316,7 @@ impl Layout<'_> {
             Kind::Tile => "tile",
             Kind::LevelTile => "level-tile",
             Kind::ListItem => "list-item",
+            Kind::Video => "video",
             Kind::Progress if node.style == "circle" => "circle",
             _ => "progress",
         };
@@ -440,6 +448,14 @@ mod tests {
         let (rows, height) = place(json!({"type": "choice", "id": "mode", "text": "Eco", "options": ["Eco", "Comfort", "Away for long"]}), 200., 0.);
         assert_eq!(rows.iter().map(|row| (row.id.as_str(), row.on)).collect::<Vec<_>>(), [("mode", true), ("mode", false), ("mode", false)]);
         assert!(rows[2].y > rows[0].y && height == rows[2].y + PILL_HEIGHT);
+    }
+
+    #[test]
+    fn videos_are_wide_and_fit_below_other_parts() {
+        let (rows, height) = place(json!({"type": "video", "id": "a"}), 320., 0.);
+        assert_eq!((areas(&rows)[0], height), ((0., 0., 320., 180.), 180.));
+        let (rows, height) = place(json!({"children": [{"type": "divider", "height": 28}, {"type": "video", "id": "a", "grow": 1}]}), 800., 400.);
+        assert_eq!((areas(&rows)[1], height), ((0., 40., 800., 360.), 200.), "it needs less than it gets");
     }
 
     #[test]

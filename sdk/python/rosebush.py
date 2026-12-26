@@ -292,6 +292,17 @@ def image(src, **more):
     return node("image", src=src, **more)
 
 
+CONTROLS = ("play", "seek", "time", "sound", "full-screen")
+"""All that a video can have."""
+
+
+def video(id, src, controls=(), **more):
+    """Plays a file from `DATA`, the app's own folder or `FILES`, or an address. `controls` says what people can do, such as
+    ("play", "sound") or `CONTROLS`. Without any, there is only the picture.
+    More: playing, muted, position, repeat, live."""
+    return node("video", id=id, src=src, controls=list(controls), **more)
+
+
 def button(id, text, style="filled", **more):
     return node("button", id=id, text=text, style=style, **more)
 

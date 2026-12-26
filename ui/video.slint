@@ -1,0 +1,134 @@
+// Shows a video of an app, with the controls that the app wants. `src/video.rs` plays it.
+import { MaterialPalette, StateLayerArea, CircularProgressIndicator } from "@material";
+import { Label, Glyph } from "tiles.slint";
+import { Apps, AppVideo } from "state.slint";
+
+component VideoButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    callback clicked;
+    width: 48px; height: 48px;
+    border-radius: 24px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    StateLayerArea { width: 100%; height: 100%; border_radius: 24px; color: white; clicked => { root.clicked(); } }
+    Glyph { width: 28px; glyph: root.glyph; font: "Material Design Icons"; color: white; }
+}
+
+// The slider of the Material components also reports changes that come from the video, so this is one of its own.
+component SeekBar inherits Rectangle {
+    in property <float> position;
+    in property <float> length;
+    out property <bool> held: area.pressed;
+    callback seek(position: float);
+    property <float> finger: clamp(area.mouse-x / root.width, 0, 1);
+    property <float> part: area.pressed ? root.finger : clamp(root.position / root.length, 0, 1);
+
+    width: 100%; height: 48px;
+    accessible-role: slider;
+    accessible-label: "Position";
+    accessible-value: root.position;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: root.length;
+    accessible-value-step: 10;
+    accessible-action-increment => { root.seek(root.position + 10); }
+    accessible-action-decrement => { root.seek(max(0, root.position - 10)); }
+    accessible-action-set-value(value) => { root.seek(value.to-float()); }
+    Rectangle { height: 4px; border-radius: 2px; background: #ffffff60; }
+    Rectangle { x: 0; width: root.width * root.part; height: 4px; border-radius: 2px; background: MaterialPalette.primary; }
+    Rectangle { x: root.width * root.part - self.width / 2; width: 20px; height: 20px; border-radius: 10px; background: MaterialPalette.primary; }
+    area := TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.up && event.button == PointerEventButton.left { root.seek(root.finger * root.length); }
+        }
+        // A page that scrolls leaves the finger to this once it moves.
+        moved => { }
+    }
+}
+
+export component VideoPlayer inherits Rectangle {
+    in property <AppVideo> video;
+    // Its number in `Apps.videos`.
+    in property <int> slot;
+    in property <bool> crops;
+    // Whether this is the one that fills the screen.
+    in property <bool> fills;
+    // Someone tapped a video without controls.
+    callback tapped;
+
+    property <bool> has-controls: root.video.can-play || root.video.can-seek || root.video.shows-time || root.video.can-mute || root.video.can-fill;
+    // They go by themselves while it plays.
+    property <bool> asked: true;
+    property <bool> resting: root.video.playing && !root.video.loading && root.video.problem == "";
+    property <bool> controls-shown: root.has-controls && (root.asked || !root.resting);
+    property <bool> seeking;
+    property <int> second: root.video.position;
+    property <int> seconds: root.video.length;
+
+    pure function two(number: int) -> string { number < 10 ? "0" + number : number }
+    pure function clock(time: int) -> string {
+        time >= 3600 ? floor(time / 3600) + ":" + root.two(mod(floor(time / 60), 60)) + ":" + root.two(mod(time, 60)) : floor(time / 60) + ":" + root.two(mod(time, 60))
+    }
+
+    property <string> key: root.video.key;
+    changed key => { root.asked = true; }
+
+    background: black;
+    clip: true;
+    accessible-role: button;
+    accessible-label: root.has-controls ? "Video, show or hide the controls" : "Video";
+    accessible-action-default => { root.tap(); }
+    function tap() {
+        if root.has-controls { root.asked = !root.controls-shown; } else { root.tapped(); }
+    }
+
+    Image { width: 100%; height: 100%; source: root.video.picture; image-fit: root.crops && !root.fills ? cover : contain; }
+    TouchArea { clicked => { root.tap(); } }
+    if root.video.loading: CircularProgressIndicator { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 48px; height: 48px; indeterminate: true; }
+    if root.video.problem != "": Label { x: 16px; width: root.width - 32px; horizontal-alignment: center; wrap: word-wrap; text: root.video.problem; color: white; }
+
+    hide := Timer {
+        interval: 4s;
+        running: root.controls-shown && root.resting && !root.seeking;
+        triggered => { root.asked = false; }
+    }
+    if root.controls-shown: Rectangle {
+        y: root.height - self.height; width: 100%; height: 72px;
+        background: @linear-gradient(180deg, transparent, #000000b0 60%);
+        // A tap beside a button is not one on the video.
+        TouchArea { }
+        HorizontalLayout {
+            y: parent.height - self.height - 6px; height: 48px;
+            padding-left: 8px; padding-right: 8px; spacing: 8px;
+            if root.video.can-play: VideoButton {
+                glyph: root.video.playing ? "\u{f03e4}" : "\u{f040a}";
+                label: root.video.playing ? "Pause" : "Play";
+                clicked => { hide.restart(); Apps.control-video(root.slot, "play", 0); }
+            }
+            if root.video.shows-time: VerticalLayout {
+                alignment: center;
+                Label { text: root.video.live ? "Live" : root.seconds > 0 ? root.clock(root.second) + " / " + root.clock(root.seconds) : root.clock(root.second); size: 14px; color: white; }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                if root.video.can-seek: SeekBar {
+                    position: root.video.position;
+                    length: root.video.length;
+                    changed held => { root.seeking = self.held; }
+                    seek(position) => { hide.restart(); Apps.control-video(root.slot, "seek", position); }
+                }
+            }
+            if root.video.can-mute: VideoButton {
+                glyph: root.video.muted ? "\u{f0581}" : "\u{f057e}";
+                label: root.video.muted ? "Sound on" : "Sound off";
+                clicked => { hide.restart(); Apps.control-video(root.slot, "mute", 0); }
+            }
+            if root.video.can-fill: VideoButton {
+                glyph: root.fills ? "\u{f0294}" : "\u{f0293}";
+                label: root.fills ? "Leave full screen" : "Full screen";
+                clicked => { Apps.full-video = root.fills ? 0 : root.slot; }
+            }
+        }
+    }
+}

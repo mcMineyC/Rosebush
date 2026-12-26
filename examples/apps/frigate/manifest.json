@@ -1,0 +1,12 @@
+{
+  "id": "dev.rosebush.frigate",
+  "name": "Frigate",
+  "version": "1.1",
+  "api": 1,
+  "description": "Shows the cameras of a Frigate server, and what moved in front of them.",
+  "icon": "icon.png",
+  "daemons": [
+    { "name": "main", "run": { "any": ["python3", "main.py"] } }
+  ],
+  "permissions": ["network", "audio"]
+}
