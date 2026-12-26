@@ -195,6 +195,8 @@ It runs full screen without a desktop and starts at boot, as the services `roseb
 - Logs: `journalctl -u rosebud -u rosebush -f`
 - Get the text console back: `sudo systemctl disable --now rosebud && sudo systemctl start getty@tty1`
 - Wrong resolution: add `video=HDMI-A-1:1024x600M@60` to the single line in `/boot/firmware/cmdline.txt`, then reboot.
+- Videos stay black, stutter or have wrong colours: add `Environment=ROSEBUD_VIDEO_DECODER=` to `[Service]` in `/etc/systemd/system/rosebud.service`, so that the hardware decoder is
+  not used. A name after the `=` chooses another decoder of ffmpeg for H.264. The log says when the hardware fails.
 - Black screen or graphics errors: change `linuxkms-femtovg` to `linuxkms-software` in
   `/etc/systemd/system/rosebud.service`, then run `sudo systemctl daemon-reload && sudo systemctl restart rosebud`.
 

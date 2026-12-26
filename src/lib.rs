@@ -5,6 +5,7 @@ pub mod companion;
 pub mod daemon;
 mod embed;
 mod files;
+mod frames;
 pub mod home_assistant;
 pub mod icons;
 mod layout;

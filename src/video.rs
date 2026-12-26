@@ -1,12 +1,13 @@
 //! Plays the videos in the views of apps. `ffmpeg` runs as a process of its own for each, and sends pictures and sound in one stream.
-//! The pictures go into `Apps.videos`, and the sound to `rosebush`, which owns the speaker.
+//! The pictures go through `frames.rs` into `Apps.videos`, and the sound to `rosebush`, which owns the speaker.
 //! To pause or to move to another place, the process ends, and a new one starts from there.
 use crate::apps::Place;
+use crate::frames::{Colours, Frame, Painter};
 use crate::{AppVideo, Apps as Screen, MainWindow};
 use rosebush_protocol::apps::{Control, Node, is_video_address};
 use rosebush_protocol::{FILM_RATE, film_socket_path, home_directory};
 use serde_json::{Value, json};
-use slint::{ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, GraphicsAPI, Model, ModelRc, RenderingState, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Write};
@@ -15,14 +16,18 @@ use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// A Raspberry Pi has enough to do with these.
 const MOST_AT_ONCE: usize = 4;
-/// Neither the screen nor the way from `ffmpeg` needs more.
-const LARGEST: (f32, f32) = (1280., 720.);
+/// `ffmpeg` makes larger pictures smaller. For others that would be more work than to hand them on whole.
+const LARGEST: (u32, u32) = (1920, 1080);
+/// The processor decodes pictures with fewer pixels as well by itself, without a second start.
+const WORTH_HARDWARE: usize = 640 * 480;
+/// So long may a decoder in hardware take for its first picture.
+const HARDWARE_LIMIT: Duration = Duration::from_secs(5);
 const FASTEST: u32 = 30;
 /// Pictures and sound are read this many seconds before their time.
 const AHEAD: f64 = 0.3;
@@ -44,6 +49,10 @@ pub struct Videos {
     /// The places that someone sees.
     open: RefCell<BTreeSet<Place>>,
     last: Cell<u64>,
+    /// Exists while the window has an OpenGL context.
+    painter: RefCell<Option<Painter>>,
+    /// The window draws without OpenGL, so the processor has to do it.
+    plain: Cell<bool>,
 }
 
 struct Entry {
@@ -60,13 +69,24 @@ struct Entry {
     problem: String,
     /// Whether this process has shown a picture.
     drawn: bool,
+    /// The latest picture, until the window draws.
+    fresh: Option<Frame>,
+    decoder: Arc<Mutex<Decoder>>,
     session: Option<Session>,
     told: Option<(&'static str, bool)>,
 }
 
+/// What decodes a video. The first process finds out what is in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Decoder {
+    Unknown,
+    Software,
+    Hardware,
+}
+
 /// What the threads of a session say.
 enum Update {
-    Picture(SharedPixelBuffer<Rgb8Pixel>, f32),
+    Picture(Frame, f32),
     Length(f32),
     /// Other music took the speaker, or there is none.
     Silenced,
@@ -83,7 +103,7 @@ impl Videos {
     pub fn new(ui: &MainWindow, tell: impl Fn(&Place, &str, Value) + 'static) -> Rc<Self> {
         let shown = Rc::new(VecModel::default());
         ui.global::<Screen>().set_videos(ModelRc::from(shown.clone()));
-        let videos = Rc::new(Self { ui: ui.as_weak(), tell: Box::new(tell), entries: RefCell::default(), shown, open: RefCell::default(), last: Cell::default() });
+        let videos = Rc::new(Self { ui: ui.as_weak(), tell: Box::new(tell), entries: RefCell::default(), shown, open: RefCell::default(), last: Cell::default(), painter: RefCell::default(), plain: Cell::default() });
         THIS.with_borrow_mut(|this| *this = Rc::downgrade(&videos));
         let weak = Rc::downgrade(&videos);
         ui.global::<Screen>().on_control_video(move |slot, action, value| {
@@ -91,7 +111,71 @@ impl Videos {
                 videos.control(slot, &action, value);
             }
         });
+        let weak = Rc::downgrade(&videos);
+        let notified = ui.window().set_rendering_notifier(move |state, api| {
+            if let Some(videos) = weak.upgrade() {
+                videos.draw(&state, api);
+            }
+        });
+        videos.plain.set(notified.is_err());
         videos
+    }
+
+    /// The window is about to draw, or its context comes or goes.
+    fn draw(&self, state: &RenderingState, api: &GraphicsAPI) {
+        match state {
+            RenderingState::RenderingSetup => {
+                let painter = match api {
+                    // SAFETY: the context is current, and its functions are those of OpenGL.
+                    GraphicsAPI::NativeOpenGL { get_proc_address } => Painter::new(unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) }),
+                    _ => Err("the window does not use OpenGL".into()),
+                };
+                self.plain.set(painter.is_err());
+                *self.painter.borrow_mut() = painter.inspect_err(|error| log::warn!("The processor draws the videos: {error}")).ok();
+            }
+            RenderingState::BeforeRendering => self.paint(),
+            RenderingState::RenderingTeardown => {
+                if let Some(painter) = self.painter.take() {
+                    for index in 0..self.shown.row_count() {
+                        self.show_picture(index, Default::default());
+                    }
+                    painter.end();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn paint(&self) {
+        let (mut painter, mut entries) = (self.painter.borrow_mut(), self.entries.borrow_mut());
+        let (Some(painter), Some(ui)) = (&mut *painter, self.ui.upgrade()) else { return };
+        painter.keep(|index| entries.get(index).is_some_and(Option::is_some));
+        let scale = ui.window().scale_factor();
+        for (index, entry) in entries.iter_mut().enumerate().filter_map(|(index, entry)| Some((index, entry.as_mut()?))) {
+            let Some(frame) = entry.fresh.take() else { continue };
+            // The whole screen shows the same pictures.
+            let size = if entry.node.controls.contains(&Control::FullScreen) { (1024., 600.) } else { entry.size };
+            match painter.paint(index, &frame, (size.0 * scale, size.1 * scale)) {
+                Ok(image) => {
+                    if self.show_picture(index, image) {
+                        // It came too late for this time.
+                        ui.window().request_redraw();
+                    }
+                }
+                Err(error) => {
+                    log::warn!("The processor draws the videos: {error}");
+                    self.plain.set(true);
+                }
+            }
+        }
+    }
+
+    /// Returns whether that is another one than before.
+    fn show_picture(&self, index: usize, picture: slint::Image) -> bool {
+        let Some(mut row) = self.shown.row_data(index).filter(|row| row.picture != picture) else { return false };
+        row.picture = picture;
+        self.shown.set_row_data(index, row);
+        true
     }
 
     /// Takes over what the app shows in this place now. Videos that were there already go on. New ones start with the next `refresh`, once
@@ -163,11 +247,16 @@ impl Videos {
                 return;
             };
             match update {
-                Update::Picture(picture, position) => {
+                Update::Picture(frame, position) => {
                     (entry.position, entry.drawn) = (position, true);
-                    if let Some(mut row) = self.shown.row_data(index) {
-                        row.picture = Image::from_rgb8(picture);
-                        self.shown.set_row_data(index, row);
+                    if self.plain.get() {
+                        self.show_picture(index, frame.to_image());
+                    } else {
+                        entry.fresh = Some(frame);
+                        match self.painter.borrow_mut().as_mut().and_then(|painter| painter.next(index)) {
+                            Some(image) => drop(self.show_picture(index, image)),
+                            None => self.ui.upgrade().into_iter().for_each(|ui| ui.window().request_redraw()),
+                        }
                     }
                 }
                 // A stream may tell how much of it there is so far.
@@ -202,7 +291,6 @@ impl Videos {
 
     /// Starts and ends processes, so that they fit to what should play.
     pub fn refresh(&self) {
-        let scale = self.ui.upgrade().map_or(1., |ui| ui.window().scale_factor());
         {
             let open = self.open.borrow();
             let mut entries = self.entries.borrow_mut();
@@ -223,10 +311,7 @@ impl Videos {
                 }
                 running += 1;
                 self.last.set(self.last.get() + 1);
-                // The whole screen shows the same pictures.
-                let size = if entry.node.controls.contains(&Control::FullScreen) { (1024., 600.) } else { entry.size };
-                let pixels = |side: f32, most: f32| ((side * scale).min(most).max(32.) / 2.).round() as u32 * 2;
-                entry.session = Some(Session::start(self.last.get(), entry, (pixels(size.0, LARGEST.0), pixels(size.1, LARGEST.1))));
+                entry.session = Some(Session::start(self.last.get(), entry));
             }
         }
         self.show();
@@ -294,6 +379,8 @@ impl Entry {
             length: 0.,
             problem: String::new(),
             drawn: false,
+            fresh: None,
+            decoder: Arc::new(Mutex::new(Decoder::Unknown)),
             session: None,
             told: None,
             node: node.clone(),
@@ -401,25 +488,27 @@ struct Shared {
     pending: AtomicBool,
     /// The moment of the beginning of the stream, as if it had always run without a pause.
     clock: Mutex<Option<Instant>>,
+    /// `ffmpeg` says this shortly before the first picture.
+    colours: Mutex<Option<Colours>>,
+    /// The time of the latest picture that has arrived.
+    reached: Mutex<Option<f64>>,
+    decoder: Arc<Mutex<Decoder>>,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         self.shared.over.store(true, Relaxed);
-        if let Some(child) = &mut *self.shared.child.lock().unwrap() {
-            let _ = child.kill();
-        }
+        self.shared.kill();
     }
 }
 
 impl Session {
-    fn start(number: u64, entry: &Entry, size: (u32, u32)) -> Self {
-        let shared = Arc::new(Shared { over: AtomicBool::new(false), muted: AtomicBool::new(entry.muted), child: Mutex::default(), pending: AtomicBool::new(false), clock: Mutex::default() });
-        let command = command(&entry.node, entry.position, size);
-        let (start, live) = (entry.position, entry.node.live);
+    fn start(number: u64, entry: &Entry) -> Self {
+        let shared = Arc::new(Shared { over: AtomicBool::new(false), muted: AtomicBool::new(entry.muted), child: Mutex::default(), pending: AtomicBool::new(false), clock: Mutex::default(), colours: Mutex::default(), reached: Mutex::default(), decoder: entry.decoder.clone() });
+        let (node, start) = (entry.node.clone(), entry.position);
         let running = shared.clone();
         thread::spawn(move || {
-            let update = match run(number, &running, command, start, live) {
+            let update = match run_best(number, &running, &node, start) {
                 Ok(()) => Update::Ended,
                 Err(problem) => Update::Failed(problem),
             };
@@ -429,13 +518,16 @@ impl Session {
     }
 }
 
-fn command(node: &Node, start: f32, (width, height): (u32, u32)) -> Command {
+fn command(node: &Node, start: f32, decoder: Option<&str>) -> Command {
     let mut command = Command::new("ffmpeg");
     command.args(["-hide_banner", "-nostats", "-nostdin", "-loglevel", "level+info"]);
     if node.live {
         command.args(["-fflags", "nobuffer", "-flags", "low_delay", "-analyzeduration", "1000000", "-probesize", "1000000"]);
     } else if start > 0. {
         command.args(["-ss", &format!("{start:.3}")]);
+    }
+    if let Some(decoder) = decoder {
+        command.args(["-c:v", decoder]);
     }
     if is_video_address(&node.src) {
         if node.src.starts_with("rtsp") {
@@ -448,9 +540,10 @@ fn command(node: &Node, start: f32, (width, height): (u32, u32)) -> Command {
     } else {
         command.args(["-protocol_whitelist", "file,crypto,data", "-i", &format!("file:{}", node.src)]);
     }
+    let (width, height) = LARGEST;
     let filter = format!("scale=iw*sar:ih,scale=w='min({width},iw)':h='min({height},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1");
     command.args(["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn", "-vf", &filter, "-sws_flags", "fast_bilinear", "-fpsmax", &FASTEST.to_string()]);
-    command.args(["-c:v", "rawvideo", "-pix_fmt", "bgr24", "-c:a", "pcm_s16le", "-ar", &FILM_RATE.to_string(), "-ac", "2"]);
+    command.args(["-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-ar", &FILM_RATE.to_string(), "-ac", "2"]);
     command.args(["-max_interleave_delta", "500000", "-flush_packets", "1", "-f", "avi", "pipe:1"]);
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     command
@@ -470,6 +563,47 @@ impl Shared {
         });
     }
 
+    /// They come another way than the pictures, but at the same time.
+    fn wait_for_colours(&self, height: usize) -> Colours {
+        for _ in 0..50 {
+            if let Some(colours) = *self.colours.lock().unwrap() {
+                return colours;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        Colours::new("", height)
+    }
+
+    fn kill(&self) {
+        if let Some(child) = &mut *self.child.lock().unwrap() {
+            let _ = child.kill();
+        }
+    }
+
+    /// `running` is there as long as this process plays.
+    fn choose_decoder(self: &Arc<Self>, video: &str, running: &std::sync::Weak<()>) {
+        let mut decoder = self.decoder.lock().unwrap();
+        match *decoder {
+            Decoder::Unknown if hardware().is_some() && suits_hardware(video) => {
+                *decoder = Decoder::Hardware;
+                // The next one uses it.
+                self.kill();
+            }
+            Decoder::Unknown => *decoder = Decoder::Software,
+            Decoder::Software => {}
+            Decoder::Hardware => {
+                // It can also wait for ever.
+                let (shared, running) = (self.clone(), running.clone());
+                thread::spawn(move || {
+                    thread::sleep(HARDWARE_LIMIT);
+                    if running.strong_count() > 0 && shared.reached.lock().unwrap().is_none() {
+                        shared.kill();
+                    }
+                });
+            }
+        }
+    }
+
     /// Seconds since the beginning of the stream.
     fn now(&self) -> f64 {
         let start = self.clock.lock().unwrap().get_or_insert_with(Instant::now).to_owned();
@@ -479,6 +613,47 @@ impl Shared {
     /// Makes `now` say this.
     fn set_now(&self, now: f64) {
         *self.clock.lock().unwrap() = Instant::now().checked_sub(Duration::from_secs_f64(now.max(0.)));
+    }
+}
+
+/// The name that `ffmpeg` has for the decoder for H.264 in this computer, or none. A Raspberry Pi up to 4 has one.
+fn hardware() -> Option<&'static str> {
+    static NAME: OnceLock<Option<String>> = OnceLock::new();
+    let find = || match std::env::var("ROSEBUD_VIDEO_DECODER") {
+        Ok(name) => Some(name).filter(|name| !name.is_empty()),
+        Err(_) => std::fs::read_to_string("/sys/class/video4linux/video10/name").is_ok_and(|name| name.contains("bcm2835-codec-decode")).then(|| "h264_v4l2m2m".to_owned()),
+    };
+    NAME.get_or_init(find).as_deref()
+}
+
+/// Whether the hardware can and should decode this, by what `ffmpeg` says about it: "h264 (High), yuv420p(progressive), 1280x720, …".
+fn suits_hardware(video: &str) -> bool {
+    let mut parts = video.split(", ").map(|part| part.split([' ', '(']).next().unwrap_or_default());
+    let size = parts.clone().find_map(|part| part.split_once('x').and_then(|(width, height)| Some((width.parse::<usize>().ok()?, height.parse::<usize>().ok()?))));
+    parts.next() == Some("h264") && parts.any(|part| part == "yuv420p" || part == "yuvj420p") && size.is_some_and(|(width, height)| width * height > WORTH_HARDWARE && width <= 1920 && height <= 1088)
+}
+
+/// Plays one stream until its end, with hardware if that works. Fails if it has none.
+fn run_best(number: u64, shared: &Arc<Shared>, node: &Node, mut start: f32) -> Result<(), String> {
+    let decoder = || *shared.decoder.lock().unwrap();
+    loop {
+        let before = decoder();
+        let name = hardware().filter(|_| before == Decoder::Hardware);
+        let result = run(number, shared, command(node, start, name), start, node.live);
+        let reached = shared.reached.lock().unwrap().take();
+        if shared.over.load(Relaxed) {
+            return result;
+        }
+        if name.is_some() && (reached.is_none() || result.is_err() && !node.live) {
+            log::info!("The hardware does not decode the video {}, so the processor does: {}", node.id, result.err().unwrap_or_default());
+            *shared.decoder.lock().unwrap() = Decoder::Software;
+            start += reached.unwrap_or_default() as f32;
+        } else if before == decoder() || before != Decoder::Unknown || decoder() != Decoder::Hardware {
+            return result;
+        }
+        // Another process starts, with its own time.
+        *shared.clock.lock().unwrap() = None;
+        *shared.colours.lock().unwrap() = None;
     }
 }
 
@@ -492,8 +667,11 @@ fn run(number: u64, shared: &Arc<Shared>, mut command: Command, start: f32, live
         shared.child.lock().unwrap().as_mut().map(Child::kill);
     }
     let listener = shared.clone();
-    let said = thread::spawn(move || listen(number, &listener, errors));
+    let running = Arc::new(());
+    let watched = Arc::downgrade(&running);
+    let said = thread::spawn(move || listen(number, &listener, errors, &watched));
     let played = play(number, shared, output, start, live);
+    drop(running);
     // The process may still wait to write.
     let ended = {
         let mut child = shared.child.lock().unwrap().take().expect("only this takes it");
@@ -511,16 +689,27 @@ fn run(number: u64, shared: &Arc<Shared>, mut command: Command, start: f32, live
 }
 
 /// Reads what `ffmpeg` says, and returns the last problem.
-fn listen(number: u64, shared: &Arc<Shared>, errors: ChildStderr) -> String {
+fn listen(number: u64, shared: &Arc<Shared>, errors: ChildStderr, running: &std::sync::Weak<()>) -> String {
     let mut problem = String::new();
     let mut lines = BufReader::new(errors).split(b'\n').map_while(Result::ok);
     let mut length_known = false;
+    // What goes in comes first, and then what comes out.
+    let (mut input_known, mut is_output) = (false, false);
     lines.by_ref().for_each(|line| {
         let line = String::from_utf8_lossy(&line);
         if !length_known && let Some(length) = line.split_once("Duration: ").map(|(_, rest)| seconds(rest)) {
             length_known = true;
             if let Some(length) = length {
                 shared.tell(number, Update::Length(length));
+            }
+        }
+        is_output |= line.contains("Output #0");
+        if let Some((_, video)) = line.split_once(": Video: ") {
+            if is_output {
+                *shared.colours.lock().unwrap() = Some(read_colours(video));
+            } else if !input_known {
+                input_known = true;
+                shared.choose_decoder(video, running);
             }
         }
         if let Some((_, text)) = line.split_once("[error] ").or_else(|| line.split_once("[fatal] ")) {
@@ -530,6 +719,13 @@ fn listen(number: u64, shared: &Arc<Shared>, errors: ChildStderr) -> String {
         }
     });
     problem
+}
+
+/// From "rawvideo (I420 / 0x30323449), yuv420p(tv, bt709, progressive), 1280x720 …".
+fn read_colours(video: &str) -> Colours {
+    let notes = video.split_once("yuv420p(").and_then(|(_, rest)| rest.split(')').next()).unwrap_or_default();
+    let height = video.split(", ").find_map(|part| part.split(' ').next()?.split_once('x')?.1.parse().ok());
+    Colours::new(notes, height.unwrap_or_default())
 }
 
 /// "00:01:05.50, start: …" in seconds. `None` for "N/A".
@@ -557,16 +753,20 @@ fn play(number: u64, shared: &Arc<Shared>, output: ChildStdout, start: f32, live
     let result = loop {
         let Some((kind, length)) = read_chunk(&mut stream)? else { break Ok(()) };
         // Chunks have an even length.
-        let mut bytes = vec![0; length + length % 2];
-        stream.read_exact(&mut bytes)?;
+        let whole = length + length % 2;
+        let mut bytes = Vec::with_capacity(whole);
+        if stream.by_ref().take(whole as u64).read_to_end(&mut bytes)? < whole {
+            break Ok(());
+        }
         bytes.truncate(length);
         match &kind {
             b"00dc" | b"00db" => {
-                if length != 0 && length != format.stride() * format.height {
+                if length != 0 && length != Frame::length(format.width, format.height) {
                     break Err(Error::new(ErrorKind::InvalidData, "ffmpeg sent half a picture"));
                 }
                 let picture = Picture { time: count as f64 / format.rate, bytes };
                 count += 1;
+                *shared.reached.lock().unwrap() = Some(picture.time);
                 // This starts the clock.
                 let now = shared.now();
                 let gone = match sender.try_send(picture) {
@@ -602,6 +802,7 @@ fn play(number: u64, shared: &Arc<Shared>, output: ChildStdout, start: f32, live
 
 /// Hands every picture to the window at its time.
 fn present(number: u64, shared: &Arc<Shared>, format: &Format, pictures: &Receiver<Picture>, start: f32) {
+    let mut colours = None;
     for picture in pictures {
         loop {
             if shared.over.load(Relaxed) {
@@ -621,7 +822,9 @@ fn present(number: u64, shared: &Arc<Shared>, format: &Format, pictures: &Receiv
         if picture.bytes.is_empty() || shared.pending.swap(true, Relaxed) {
             continue;
         }
-        shared.tell(number, Update::Picture(format.draw(&picture.bytes), start + picture.time as f32));
+        let colours = *colours.get_or_insert_with(|| shared.wait_for_colours(format.height));
+        let frame = Frame { width: format.width, height: format.height, colours, bytes: picture.bytes };
+        shared.tell(number, Update::Picture(frame, start + picture.time as f32));
     }
 }
 
@@ -672,23 +875,6 @@ struct Format {
     rate: f64,
 }
 
-impl Format {
-    /// Lines begin at multiples of four bytes.
-    fn stride(&self) -> usize {
-        (self.width * 3).next_multiple_of(4)
-    }
-
-    fn draw(&self, bytes: &[u8]) -> SharedPixelBuffer<Rgb8Pixel> {
-        let mut picture = SharedPixelBuffer::new(self.width as u32, self.height as u32);
-        for (line, source) in picture.make_mut_slice().chunks_exact_mut(self.width).zip(bytes.chunks_exact(self.stride())) {
-            for (pixel, colours) in line.iter_mut().zip(source.chunks_exact(3)) {
-                *pixel = Rgb8Pixel::new(colours[2], colours[1], colours[0]);
-            }
-        }
-        picture
-    }
-}
-
 fn number(bytes: &[u8], at: usize) -> u32 {
     bytes.get(at..at + 4).map_or(0, |bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
@@ -715,7 +901,7 @@ fn read_header(stream: &mut impl Read) -> std::io::Result<Format> {
                 let mut name = [0; 4];
                 stream.read_exact(&mut name)?;
                 match &name {
-                    b"movi" if format.width > 0 && format.height > 0 && format.rate > 0. => return Ok(format),
+                    b"movi" if format.width > 0 && format.height > 0 && format.width % 2 == 0 && format.height % 2 == 0 && format.rate > 0. => return Ok(format),
                     b"movi" => return Err(invalid()),
                     b"INFO" => drop(std::io::copy(&mut stream.take((length - 4).next_multiple_of(2) as u64), &mut std::io::sink())?),
                     _ => {}
@@ -732,9 +918,8 @@ fn read_header(stream: &mut impl Read) -> std::io::Result<Format> {
                             format.rate = f64::from(number(&bytes, 24)) / f64::from(number(&bytes, 20).max(1));
                         }
                     }
-                    // A negative height means that the first line is at the top, as `ffmpeg` writes it.
                     b"strf" if is_video => {
-                        (format.width, format.height) = (number(&bytes, 4) as usize, (number(&bytes, 8) as i32).unsigned_abs() as usize);
+                        (format.width, format.height) = (number(&bytes, 4) as usize, number(&bytes, 8) as usize);
                     }
                     _ => {}
                 }
@@ -795,9 +980,9 @@ mod tests {
         header[24..28].copy_from_slice(&50_u32.to_le_bytes());
         let mut size = vec![0; 40];
         size[4..8].copy_from_slice(&2_u32.to_le_bytes());
-        size[8..12].copy_from_slice(&(-2_i32).to_le_bytes());
+        size[8..12].copy_from_slice(&2_u32.to_le_bytes());
         let sound = [part(b"strh", &[b"auds".to_vec(), vec![0; 52]].concat()), part(b"strf", &[9; 16])].concat();
-        let picture = [3, 2, 1, 6, 5, 4, 0, 0, 9, 8, 7, 12, 11, 10, 0, 0];
+        let picture = [16, 16, 235, 235, 128, 128];
         let stream = [
             b"RIFF\xff\xff\xff\xffAVI LIST\0\0\0\0hdrl".to_vec(), part(b"strh", &header), part(b"strf", &size), sound,
             part(b"LIST", b"INFOodd"), vec![0], b"LIST\xff\xff\xff\xffmovi".to_vec(), part(b"00dc", &picture),
@@ -806,21 +991,31 @@ mod tests {
         let mut stream = stream.as_slice();
         let format = read_header(&mut stream).unwrap();
         assert_eq!(format, Format { width: 2, height: 2, rate: 25. });
-        assert_eq!(read_chunk(&mut stream).unwrap(), Some((*b"00dc", 16)));
-        let drawn = format.draw(stream);
-        assert_eq!(drawn.as_slice(), [(1, 2, 3), (4, 5, 6), (7, 8, 9), (10, 11, 12)].map(|(red, green, blue)| Rgb8Pixel::new(red, green, blue)));
+        assert_eq!(read_chunk(&mut stream).unwrap(), Some((*b"00dc", Frame::length(2, 2))));
         assert_eq!(read_chunk(&mut std::io::empty()).unwrap(), None);
         assert!(read_header(&mut std::io::empty()).is_err());
     }
 
     #[test]
+    fn hardware_gets_what_it_can_decode() {
+        let film = "h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709/unknown/unknown, progressive), 1920x1080 [SAR 1:1 DAR 16:9], 6073 kb/s, 30 fps";
+        assert!(suits_hardware(film));
+        assert!(suits_hardware("h264 (Main), yuvj420p(pc, progressive), 1280x720, 25 fps"));
+        for (from, to) in [("h264", "hevc"), ("yuv420p", "yuv420p10le"), ("yuv420p", "yuv444p"), ("1920x1080", "640x480"), ("1920x1080", "3840x2160")] {
+            assert!(!suits_hardware(&film.replacen(from, to, 1)), "{to}");
+        }
+        assert_eq!(read_colours("rawvideo (I420 / 0x30323449), yuv420p(pc, bt470bg/unknown/unknown, progressive), 1920x1080 [SAR 1:1]"), Colours::new("pc, bt470bg", 1080));
+        assert_eq!(read_colours("rawvideo (I420 / 0x30323449), yuv420p, 640x360, q=2-31"), Colours::new("", 360));
+    }
+
+    #[test]
     fn files_and_the_network_stay_apart() {
         let arguments = |src: &str| {
-            let command = command(&Node { src: src.into(), ..Default::default() }, 1.5, (640, 360));
+            let command = command(&Node { src: src.into(), ..Default::default() }, 1.5, Some("fast"));
             command.get_args().map(|argument| argument.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
         };
         let (file, address) = (arguments("/data/-film.mp4"), arguments("https://example.org/film.m3u8"));
-        assert!(file.contains("-ss 1.500 -protocol_whitelist file,crypto,data -i file:/data/-film.mp4"), "{file}");
+        assert!(file.contains("-ss 1.500 -c:v fast -protocol_whitelist file,crypto,data -i file:/data/-film.mp4"), "{file}");
         assert!(!address.contains("file"), "{address}");
     }
 }

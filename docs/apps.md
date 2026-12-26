@@ -639,8 +639,10 @@ Videos only play while someone sees them; otherwise they wait where they are. Th
 It is as loud as music, and stops the music. When music starts, the video goes on without its sound. The display does not go back to For you while a video plays, except when it is
 live or repeats.
 
-[ffmpeg](https://ffmpeg.org) decodes them, so nearly every format works, but the processor does all the work. Pictures are made as small as their place, at most 1280 × 720, with up to 30 in a second.
-For a Raspberry Pi 3, prefer H.264 with 720p or less. That has not been measured on one yet. Views in Slint cannot show videos.
+[ffmpeg](https://ffmpeg.org) decodes them, so nearly every format works, with up to 30 pictures in a second. Pictures larger than 1920 × 1080 are made smaller. The graphics
+processor does the colours and the size. Decoding is the work of the processor, except that a Raspberry Pi up to 4 decodes H.264 with 8 bits and up to 1920 × 1080 in hardware.
+Pictures of 640 × 480 and smaller are not worth that. If the hardware fails, the processor takes over. So for a Raspberry Pi, prefer H.264. None of this has been measured on one yet.
+Views in Slint cannot show videos.
 
 ## Views in Slint
 

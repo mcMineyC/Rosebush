@@ -21,6 +21,8 @@ slint-interpreter = { version = "=1.19.1", default-features = false, features = 
 i-slint-compiler = { version = "=1.19.1", default-features = false }
 ttf-parser = "0.25"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Has to be the version that Slint draws with only so that it is built once.
+glow = "0.18"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 log = "0.4"
 material-colors = "0.5"
