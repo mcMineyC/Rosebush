@@ -215,11 +215,11 @@ pub mod tests {
         folder
     }
 
-    pub fn pack(path: &Path, files: &[(&str, &str)]) {
+    pub fn pack<T: AsRef<[u8]> + ?Sized>(path: &Path, files: &[(&str, &T)]) {
         let mut zip = ZipWriter::new(File::create(path).unwrap());
         for (name, contents) in files {
             zip.start_file(*name, SimpleFileOptions::default()).unwrap();
-            zip.write_all(contents.as_bytes()).unwrap();
+            zip.write_all(contents.as_ref()).unwrap();
         }
         zip.finish().unwrap();
     }
@@ -238,7 +238,7 @@ pub mod tests {
         fs::create_dir_all(folders.data("dev.example.lamp")).unwrap();
         fs::write(folders.data("dev.example.lamp").join("kept"), "").unwrap();
 
-        pack(&zip, &[("manifest.json", &EXAMPLE.replace("1.0", "1.1")), ("bin/lamp", "")]);
+        pack(&zip, &[("manifest.json", EXAMPLE.replace("1.0", "1.1").as_str()), ("bin/lamp", "")]);
         folders.unpack(&zip).unwrap().install(&folders).unwrap();
         assert_eq!(folders.list()[0].version, "1.1");
         assert!(!program.join("old").exists() && folders.data("dev.example.lamp").join("kept").exists());

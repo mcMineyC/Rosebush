@@ -1,12 +1,20 @@
 {
   "id": "dev.rosebush.frigate",
   "name": "Frigate",
-  "version": "1.1",
+  "version": "1.2",
   "api": 1,
   "description": "Shows the cameras of a Frigate server, and what moved in front of them.",
   "icon": "icon.png",
   "daemons": [
-    { "name": "main", "run": { "any": ["python3", "main.py"] } }
+    {
+      "name": "main",
+      "run": {
+        "linux-aarch64": ["bin/linux-aarch64/frigate"],
+        "linux-x86_64": ["bin/linux-x86_64/frigate"],
+        "macos-aarch64": ["bin/macos-aarch64/frigate"],
+        "macos-x86_64": ["bin/macos-x86_64/frigate"]
+      }
+    }
   ],
   "permissions": ["network", "audio"]
 }

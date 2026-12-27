@@ -133,3 +133,11 @@ pub fn play(ui: &MainWindow, steps: Vec<Step>) {
     arm(Rc::new(steps), 0, Instant::now(), ui.as_weak());
     slint::run_event_loop().unwrap();
 }
+
+/// Packs an app from this repository into a folder, built for this computer. Needs Go.
+#[allow(dead_code)]
+pub fn pack(app: &str, target: &Path) {
+    let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+    let pack = std::process::Command::new("go").args(["run", "./tools/pack", "-platforms", &platform, app]).arg(target).current_dir(env!("CARGO_MANIFEST_DIR")).status();
+    assert!(pack.expect("this needs Go").success());
+}

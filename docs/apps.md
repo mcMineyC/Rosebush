@@ -16,7 +16,7 @@ socket, one JSON object per line, so they can be written in any language.
 
 ## Your first app
 
-It counts taps and remembers them. Make a folder `counter` with two files.
+It counts taps and remembers them. It is written in [Go](https://go.dev), like all apps here. Make a folder `counter` with two files.
 
 `manifest.json`:
 
@@ -26,62 +26,87 @@ It counts taps and remembers them. Make a folder `counter` with two files.
   "name": "Counter",
   "version": "1.0",
   "api": 1,
-  "daemons": [{ "name": "main", "run": { "any": ["python3", "main.py"] } }],
+  "daemons": [
+    {
+      "name": "main",
+      "run": {
+        "linux-aarch64": ["bin/linux-aarch64/counter"],
+        "linux-x86_64": ["bin/linux-x86_64/counter"],
+        "macos-aarch64": ["bin/macos-aarch64/counter"],
+        "macos-x86_64": ["bin/macos-x86_64/counter"]
+      }
+    }
+  ],
   "permissions": ["entities"]
 }
 ```
 
-`main.py`:
+`main.go`:
 
-```python counter
-import os
-import rosebush
-from rosebush import button, card, column, entity, spacer, text
+```go counter
+package main
 
-app = rosebush.App()
-FILE = os.path.join(rosebush.DATA, "count")
-count = int(open(FILE).read()) if os.path.exists(FILE) else 0
+import (
+	"log"
+	"strconv"
 
+	. "github.com/mcMineyC/Rosebush/sdk/rosebush"
+)
 
-def show():
-    app.show(column(
-        card(text("Taps", "title"), spacer(), text(str(count), "display"), color="primary-container", grow=1),
-        button("add", "Add one", icon="mdi:plus"),
-    ))
-    app.set_state("count", count)
-
-
-@app.on("input")
-def used(event):
-    global count
-    if event["id"] == "add":
-        count += 1
-        with open(FILE, "w") as file:
-            file.write(str(count))
-        show()
-
-
-app.set_entities(entity("sensor", "count", "Count", icon="mdi:counter"))
-show()
-app.run()
+func main() {
+	app := Connect()
+	count := 0
+	if err := Load("count.json", &count); err != nil {
+		log.Fatal(err)
+	}
+	show := func() {
+		app.Show(Column(
+			Card(Title("Taps"), Spacer(), Text(strconv.Itoa(count)).Style("display")).Color("primary-container").Grow(),
+			Button("add", "Add one").Icon("mdi:plus"),
+		))
+		app.SetState("count", count)
+	}
+	app.On("input", func(event Event) {
+		if event.ID == "add" {
+			count++
+			if err := Save("count.json", count); err != nil {
+				log.Print(err)
+			}
+			show()
+		}
+	})
+	if err := app.SetEntities(Entity{Kind: "sensor", ID: "count", Name: "Count", Icon: "mdi:counter"}); err != nil {
+		log.Fatal(err)
+	}
+	show()
+	app.Run()
+}
 ```
+
+Get the package `rosebush` and the tool that packs apps:
+
+    cd counter
+    go mod init counter
+    go get github.com/mcMineyC/Rosebush/sdk/rosebush@main
+    go install github.com/mcMineyC/Rosebush/tools/pack@main
 
 Pack it and drop it:
 
-    scripts/pack_app.py counter dist/
-    cp dist/dev.example.counter-1.0.zip ~/.local/share/rosebush/apps/drop/                        # this computer
-    scp dist/dev.example.counter-1.0.zip pi@raspberrypi.local:.local/share/rosebush/apps/drop/    # the Pi
+    ~/go/bin/pack . ..
+    cp ../dev.example.counter-1.0.zip ~/.local/share/rosebush/apps/drop/                        # this computer
+    scp ../dev.example.counter-1.0.zip pi@raspberrypi.local:.local/share/rosebush/apps/drop/    # the Pi
 
 A notification says that it is installed. Allow it in Settings, Apps, and open it from the Apps page. Home
 Assistant has a new sensor "Counter Count" if the voice satellite is set up.
 
-`pack_app.py` adds `sdk/python/rosebush.py`, which needs nothing but Python 3.8 or newer. Any other way to make a zip
-works too, as long as `manifest.json` is at the top or in the only folder at the top.
+`pack` builds the program for every platform in the manifest, on any of them, and puts it where the manifest says. With `-platforms linux-aarch64` it builds only
+for the Pi. Everything else in the folder goes into the zip too, except the Go sources and hidden files. Any other way
+to make a zip works too, as long as `manifest.json` is at the top or in the only folder at the top.
 
 [examples/apps/plant](../examples/apps/plant) is a bigger example. It has a page, a widget from the toolkit, a widget in Slint,
-four entities, voice commands, a dialog, speech both ways and notifications:
+four entities, voice commands, a dialog, speech both ways and notifications. In the folder of this repository:
 
-    scripts/pack_app.py examples/apps/plant ~/.local/share/rosebush/apps/drop/
+    go run ./tools/pack examples/apps/plant ~/.local/share/rosebush/apps/drop/
 
 [examples/apps/alarm](../examples/apps/alarm) is an alarm clock: its page is a Slint file, it keeps time by itself, plays a sound it made, and asks a question on the
 screen that Home Assistant can answer too.
@@ -143,7 +168,6 @@ There is no call to register. Dropping the zip is all, and the manifest says the
    | `ROSEBUSH_DATA`, `HOME` | The folder for the app's own files. |
    | `ROSEBUSH_FILES` | The folder that all apps share. |
    | `ROSEBUSH_APP` | The app's `id`. |
-   | `PYTHONUNBUFFERED` | `1`, so that what Python prints reaches the log at once. |
 
 6. **Hello.** The program connects and sends its token within ten seconds. Rosebush answers with `welcome`, then with an `opened` for each of the
    app's views that someone sees right now. With a wrong token, it closes the connection.
@@ -191,7 +215,7 @@ The whole conversation of the counter, as it goes over the socket (`>` from the 
         "linux-x86_64": ["bin/driver-x64", "--fast"]
       }
     },
-    { "name": "screen", "run": { "any": ["python3", "screen.py"] } }
+    { "name": "screen", "run": { "any": ["sh", "screen.sh"] } }
   ],
   "permissions": ["home", "hardware"],
   "widgets": [{ "id": "dimmer", "name": "Dimmer", "size": "medium" }],
@@ -209,7 +233,7 @@ The whole conversation of the counter, as it goes over the socket (`>` from the 
 | `description` | | One sentence for Settings. |
 | `icon` | | PNG, JPEG or WebP in the zip. Square, 192 pixels or more. Rosebush rounds the corners. |
 | `daemons` | required | At least one. `name` is for the log. |
-| `daemons[].run` | required | The program and its arguments for each platform, or `any`. Platforms are `linux-aarch64` (the Pi), `linux-x86_64`, `macos-x86_64`, `macos-aarch64`. The program is a file in the zip, or a command of the system such as `python3`. If a daemon has nothing for this computer, the app is "not made for this device". |
+| `daemons[].run` | required | The program and its arguments for each platform, or `any`. Platforms are `linux-aarch64` (the Pi), `linux-x86_64`, `macos-x86_64`, `macos-aarch64`. The program is a file in the zip, or a command of the system such as `sh`. If a daemon has nothing for this computer, the app is "not made for this device". |
 | `permissions` | | See below. |
 | `widgets` | | `id` like above, but not `main` or `settings`. `size` is `small`, `medium` or `large`. |
 | `views` | | Which views are Slint files: `main` or the id of a widget. All others come from `show`. |
@@ -252,9 +276,9 @@ The person sees them before the app starts. A request without its permission fai
 - Answers can come in another order than the requests. `dialog`, `transcribe`, `speak`, `play` and `call-service` take their time.
 - Keep reading. An app that lets 512 messages pile up is disconnected.
 
-The Python file wraps this: `app.send(type, …)` sends, `app.ask(type, …)` waits for the result or raises
-`rosebush.Refused`, and `@app.on(type)` handles events. Every request also has a method of its own. Handlers run one after another in
-the thread that called `app.run()`, and they may wait for answers.
+The Go package wraps this: `app.Send(type, …)` sends, `app.Ask(type, …)` waits for the result or returns an error of the type
+`Refused`, and `app.On(type, …)` handles events. Every request also has a method of its own. Handlers run one after another in
+the goroutine that called `app.Run()`, and they may wait for answers. The examples leave out the errors.
 
 ## Requests
 
@@ -264,7 +288,7 @@ the thread that called `app.run()`, and they may wait for answers.
 {"type": "hello", "token": "5f0c0b6e"}
 ```
 
-Must be the first line. `rosebush.App()` does it.
+Must be the first line. `Connect()` does it.
 
 ### show
 
@@ -274,7 +298,7 @@ Must be the first line. `rosebush.App()` does it.
 
 Replaces the whole view. `view` is `main`, which is also what it is when left out, `settings`, or the id of a widget. `root` is described under
 [Views from the toolkit](#views-from-the-toolkit). Show a view whenever it changes, whether or not someone looks. Rosebush passes on the
-latest one 20 times a second at most. Python: `app.show(root, view="main")`
+latest one 20 times a second at most. Go: `app.Show(root)` or `app.ShowView("dimmer", root)`
 
 ### set-properties
 
@@ -282,7 +306,7 @@ latest one 20 times a second at most. Python: `app.show(root, view="main")`
 {"type": "set-properties", "global": "State", "values": {"moisture": 47, "pumping": false}}
 ```
 
-Sets properties in the app's Slint files. See [Views in Slint](#views-in-slint). Python: `app.set_properties("State", moisture=47)`
+Sets properties in the app's Slint files. See [Views in Slint](#views-in-slint). Go: `app.SetProperties("State", Map{"moisture": 47})`
 
 ### watch-states
 
@@ -291,7 +315,7 @@ Sets properties in the app's Slint files. See [Views in Slint](#views-in-slint).
 ```
 
 Asks for Home Assistant's states, and replaces an earlier list. They arrive as `states`, first all that match and then every change.
-A name can end in `*`. Python: `app.watch("light.desk", "sensor.*")`, then `app.states`
+A name can end in `*`. Go: `app.Watch("light.desk", "sensor.*")`, then `app.State("light.desk")`
 
 ### call-service
 
@@ -300,7 +324,7 @@ A name can end in `*`. Python: `app.watch("light.desk", "sensor.*")`, then `app.
 ```
 
 Performs an action in Home Assistant, on the real home. The result is the list of states that changed.
-Python: `app.call("light.turn_on", entity_id="light.desk", brightness_pct=40)`
+Go: `app.Call("light.turn_on", Map{"entity_id": "light.desk", "brightness_pct": 40})`
 
 ### play
 
@@ -312,7 +336,7 @@ Plays MP3, WAV, FLAC and the like through the speaker at the media volume, and s
 http addresses. The file is loaded completely first, so endless streams do not work. Other music pauses. Done when it starts.
 With `"repeat": true`, the sound plays over and over until something stops it.
 
-How it goes on arrives as `playback`. Python: `app.play("sounds/rain.mp3", title="Rain")`
+How it goes on arrives as `playback`. Go: `app.Play(Track{Source: "sounds/rain.mp3", Title: "Rain"})`
 
 ### control-playback
 
@@ -320,7 +344,7 @@ How it goes on arrives as `playback`. Python: `app.play("sounds/rain.mp3", title
 {"type": "control-playback", "command": "pause"}
 ```
 
-`play`, `pause` or `stop`, for what `play` started. Python: `app.pause()`, `app.resume()`, `app.stop()`
+`play`, `pause` or `stop`, for what `play` started. Go: `app.Pause()`, `app.Resume()`, `app.Stop()`
 
 ### now-playing
 
@@ -330,7 +354,7 @@ How it goes on arrives as `playback`. Python: `app.play("sounds/rain.mp3", title
 
 For an app whose sound does not go through Rosebush, such as a radio on USB. The Media page shows the track, and its buttons arrive as
 `playback-command`. Times are in seconds. The position runs on by itself, so send this only when something changes.
-`"track": null` ends it. Python: `app.now_playing("Blue Train", length=643)` and `app.now_playing()`
+`"track": null` ends it. Go: `app.NowPlaying(&Track{Title: "Blue Train", Length: 643})` and `app.NowPlaying(nil)`
 
 ### get-volumes
 
@@ -346,7 +370,7 @@ The result is `{"media": 60, "assistant": 70, "notification": 50}`, in percent. 
 {"type": "set-volumes", "ref": 5, "media": 30}
 ```
 
-Those left out stay. The result is what they are now. Python: `app.set_volumes(media=30)`
+Those left out stay. The result is what they are now. Go: `app.SetVolumes(Map{"media": 30})`
 
 ### speak
 
@@ -355,7 +379,7 @@ Those left out stay. The result is what they are now. Python: `app.set_volumes(m
 ```
 
 Says it with the voice of Home Assistant's preferred assistant. Done when it starts. Fails while someone talks with the assistant.
-Python: `app.speak("The washing is done.")`
+Go: `app.Speak("The washing is done.")`
 
 ### transcribe
 
@@ -364,7 +388,7 @@ Python: `app.speak("The washing is done.")`
 ```
 
 Opens the microphone for one sentence, with the usual listening screen, and has Home Assistant's preferred assistant write it down. The result is
-`{"text": "water the plant"}`, empty if nobody spoke. Fails when someone cancels. Python: `app.transcribe()`
+`{"text": "water the plant"}`, empty if nobody spoke. Fails when someone cancels. Go: `app.Transcribe()`
 
 ### set-voice-commands
 
@@ -374,7 +398,7 @@ Opens the microphone for one sentence, with the usual listening screen, and has 
 
 Takes these sentences from the assistant, in place of all earlier ones of the app. `slots` and `strip` can be left out. If there is a mistake, it fails with the
 number of the line, and the earlier ones stay. See [Voice commands](#voice-commands).
-Python: `app.set_voice_commands("[Water]\nwater the $plant{plant}", {"plant": ["basil", "mint"]}, strip=True)`
+Go: `app.SetVoiceCommands("[Water]\nwater the $plant{plant}", map[string][]string{"plant": {"basil", "mint"}}, true)`
 
 ### notify
 
@@ -383,7 +407,7 @@ Python: `app.set_voice_commands("[Water]\nwater the $plant{plant}", {"plant": ["
 ```
 
 Shows a notification, with the sound and Do Not Disturb of all others. Without a `title`, it has the name of the app.
-One with the same `tag` replaces the earlier one. Python: `app.notify("It needs water.", tag="dry")`
+One with the same `tag` replaces the earlier one. Go: `app.Notify("It needs water.", "Basil", "dry")`
 
 ### clear-notification
 
@@ -391,7 +415,7 @@ One with the same `tag` replaces the earlier one. Python: `app.notify("It needs 
 {"type": "clear-notification", "tag": "dry"}
 ```
 
-Python: `app.clear_notification("dry")`
+Go: `app.ClearNotification("dry")`
 
 ### dialog
 
@@ -401,36 +425,36 @@ Python: `app.clear_notification("dry")`
 
 Asks something above everything else. Up to three buttons, "OK" if there are none. The first is the main one. `field` is optional
 and brings up the keyboard. The result is `{"button": "Save", "text": "Mint"}`, and `button` is empty when someone closed it. An app has
-one dialog at a time: a new one closes the old. Python: `app.dialog("Sure?", buttons=["Yes", "No"])` returns the button,
-`app.input("Rename the plant", label="Name")` the text or `None`.
+one dialog at a time: a new one closes the old. Go: `app.Dialog("Sure?", "", "Yes", "No")` returns the button,
+`app.Input(Question{Title: "Rename the plant", Label: "Name"})` the text, or `ErrClosed`.
 
 ```json
 {"type": "dialog", "ref": 9, "title": "Select time", "time": {"hour": 7, "minute": 0}}
 ```
 
 With `time`, it asks for a time instead, as Android does: on the face of a clock or with the keyboard, with 12 or 24 hours as the person wants. Hours go from 0 to 23, and the `text` of
-the result is like `"07:05"`. Python: `app.pick_time("Select time", hour=7)` returns `(7, 5)` or `None`.
+the result is like `"07:05"`. Go: `app.PickTime("Select time", 7, 0)` returns the hour and the minute, or `ErrClosed`.
 
 ```json
 {"type": "dialog", "ref": 10, "title": "Music", "file": {"extensions": ["mp3", "flac"]}}
 ```
 
 With `file`, it asks for a file on this computer, starting in the shared folder. `text` in the result is the whole path. Without
-`extensions`, it offers all files. The file may be on a disk that is gone later, so copy what you need. Python:
-`app.pick_file("Music", ["mp3", "flac"])` returns the path or `None`.
+`extensions`, it offers all files. The file may be on a disk that is gone later, so copy what you need. Go:
+`app.PickFile("Music", "mp3", "flac")` returns the path, or `ErrClosed`.
 
 ```json
 {"type": "dialog", "ref": 11, "title": "7:00", "text": "Work", "buttons": ["Stop", "Snooze"], "alert": true}
 ```
 
 With `alert`, it fills the whole screen and comes before all other dialogs. Only its buttons close it. Use it for what cannot wait, such as an alarm.
-Python: `app.alert("7:00", "Work", ["Stop", "Snooze"])` returns the button, or `""` if the dialog was closed in another way, for example because the display stopped.
+Go: `app.Alert("7:00", "Work", "Stop", "Snooze")` returns the button, or `""` if the dialog was closed in another way, for example because the display stopped.
 
 ```json
 {"type": "dialog", "ref": 12, "title": "Guest network", "text": "Scan this to join.", "buttons": ["Close"], "qr": "WIFI:T:WPA;S:Guests;P:welcome;;"}
 ```
 
-With `qr`, it shows this text or address as a QR code, up to 600 bytes. Python: `app.show_code("Guest network", "WIFI:T:WPA;S:Guests;P:welcome;;")`
+With `qr`, it shows this text or address as a QR code, up to 600 bytes. Go: `app.ShowCode("Guest network", "WIFI:T:WPA;S:Guests;P:welcome;;", "")`
 
 ### close-dialog
 
@@ -438,7 +462,7 @@ With `qr`, it shows this text or address as a QR code, up to 600 bytes. Python: 
 {"type": "close-dialog"}
 ```
 
-Closes the app's dialog. Whoever waits for its answer gets an empty `button`. Python: `app.close_dialog()`
+Closes the app's dialog. Whoever waits for its answer gets an empty `button`. Go: `app.CloseDialog()`
 
 ### open-page
 
@@ -447,13 +471,13 @@ Closes the app's dialog. Whoever waits for its answer gets an empty `button`. Py
 ```
 
 Opens a page for the browser of a phone. The result is `{"page": 1, "address": "http://192.168.1.20:8125/5f0c0b6e/"}`. See [Pages for phones](#pages-for-phones).
-Python: `app.open_page("web/index.html")`
+Go: `app.OpenPage("web/index.html", 10)`
 
 ```json
 {"type": "open-page", "ref": 14, "title": "A picture", "text": "For the frame.", "extensions": ["png", "jpg"]}
 ```
 
-Without `source`, it is Rosebush's own page, which sends one file at a time. Python: `app.receive_file("A picture", ["png", "jpg"])` does all of it.
+Without `source`, it is Rosebush's own page, which sends one file at a time. Go: `app.ReceiveFile(FileRequest{Title: "A picture", Extensions: []string{"png", "jpg"}})` does all of it.
 
 ### close-page
 
@@ -461,7 +485,7 @@ Without `source`, it is Rosebush's own page, which sends one file at a time. Pyt
 {"type": "close-page", "page": 1}
 ```
 
-Python: `app.close_page(page)`, with what `open_page` returned.
+Go: `app.ClosePage(page)`, with what `OpenPage` returned.
 
 ### answer-page
 
@@ -470,7 +494,7 @@ Python: `app.close_page(page)`, with what `open_page` returned.
 {"type": "answer-page", "call": 8, "error": "That is on the list already."}
 ```
 
-Answers a `page-message`. Python: `app.answer_page(event, {"count": 3})` and `app.refuse_page(event, "That is on the list already.")`
+Answers a `page-message`. Go: `app.AnswerPage(event, Map{"count": 3})` and `app.RefusePage(event, "That is on the list already.")`
 
 ### set-entities
 
@@ -478,7 +502,7 @@ Answers a `page-message`. Python: `app.answer_page(event, {"count": 3})` and `ap
 {"type": "set-entities", "ref": 9, "entities": [{"type": "number", "id": "target", "name": "Target", "icon": "mdi:water-percent", "unit": "%", "min": 5, "max": 95, "step": 1, "state": 40}]}
 ```
 
-All of the app's entities at once. See [Entities](#entities-in-home-assistant). Python: `app.set_entities(entity("number", "target", "Target", min=5, max=95))`
+All of the app's entities at once. See [Entities](#entities-in-home-assistant). Go: `app.SetEntities(Entity{Kind: "number", ID: "target", Name: "Target", Min: 5, Max: 95})`
 
 ### set-state
 
@@ -486,7 +510,7 @@ All of the app's entities at once. See [Entities](#entities-in-home-assistant). 
 {"type": "set-state", "entity": "target", "state": 45}
 ```
 
-`null` means unknown. Python: `app.set_state("target", 45)`
+`null` means unknown. Go: `app.SetState("target", 45)`
 
 ## Events
 
@@ -525,7 +549,7 @@ All of the app's entities at once. See [Entities](#entities-in-home-assistant). 
 | `page-closed` | Nobody has used a page for its `minutes`, so it is gone. |
 | `done`, `failed` | The answers to requests. |
 
-Python hands every event to the functions of `@app.on("…")` as a dictionary, except the answers to `app.ask`.
+Go hands every event to the functions of `app.On("…", …)` as an `Event`, except the answers to `app.Ask`.
 
 ## Views from the toolkit
 
@@ -546,16 +570,15 @@ and work with its keyboard. There are no colours, fonts or positions to choose, 
 ]}
 ```
 
-The same in Python:
+The same in Go:
 
-```python
-column(
-    row(
-        card(text("Basil", "title"), spacer(), text("47%", "display"), color="primary-container"),
-        tile("water", "Water", "Tap to start", icon="mdi:watering-can"),
-        grow=1,
-    ),
-    choice("mode", ["Off", "By itself"], "Off"),
+```go
+Column(
+	Row(
+		Card(Title("Basil"), Spacer(), Text("47%").Style("display")).Color("primary-container"),
+		Tile("water", "Water", "Tap to start").Icon("mdi:watering-can"),
+	).Grow(),
+	Choice("mode", []string{"Off", "By itself"}, "Off"),
 )
 ```
 
@@ -627,11 +650,11 @@ A video needs an `id`. Without `controls`, there is only the picture:
 | `sound` | Mutes and unmutes. |
 | `full-screen` | Fills the screen, and goes back. |
 
-In Python, `CONTROLS` has them all:
+In Go, `Controls` has them all. `With` sets whatever has no method of its own:
 
-```python
-video("film", "film.mp4", CONTROLS, grow=1)
-video("door", "rtsp://192.168.1.20/stream", ("sound", "full-screen"), live=True, muted=True)
+```go
+Video("film", "film.mp4", Controls...).Grow()
+Video("door", "rtsp://192.168.1.20/stream", "sound", "full-screen").With("live", true).With("muted", true)
 ```
 
 - `src` is a file, as for a picture, or an address with `http`, `https`, `rtsp` or `rtsps`. If a stream needs more than an address, such as a session, the app can
@@ -721,7 +744,7 @@ Good to know:
 
 ![Widgets](apps-widgets.png)
 
-Widgets stand on the For you page below the cards. Name them in the manifest, and show them like any other view: `app.show(card(…), view="dimmer")`.
+Widgets stand on the For you page below the cards. Name them in the manifest, and show them like any other view: `app.ShowView("dimmer", Card(…))`.
 
 | `size` | Width × height |
 | --- | --- |
@@ -735,11 +758,11 @@ A widget appears once the app has shown it. The person can hide the widgets of a
 
 An app that shows a view called `settings` gets a place of its own in the list on the left of Settings, with its icon and name. It needs nothing in the manifest:
 
-```python
-app.show(column(
-    card(text("Volume"), slider("volume", 60)),
-    card(switch("loud", "Louder and louder", True)),
-), view="settings")
+```go
+app.ShowView("settings", Column(
+	Card(Text("Volume"), Slider("volume", 60)),
+	Card(Switch("loud", "Louder and louder", true)),
+))
 ```
 
 What someone changes arrives as `input` with the view `settings`. The app keeps it, in its data folder, and shows the view again. There is room for 590 × 472, and longer views
@@ -748,25 +771,24 @@ scroll. It comes from the toolkit, not from a Slint file, and is there while the
 ## Times
 
 Settings, Display has a 24-hour clock and weeks that start on Monday. Apps should follow both, and not have such settings themselves. `welcome` brings them as `format`, and a `format`
-event comes within a second when someone changes them. Python: `app.format`, and
+event comes within a second when someone changes them. Go: `app.Format()`, and
 
-```python
-app.clock(19, 5)    # "7:05 PM" or "19:05"
-app.weekdays()      # [6, 0, 1, …] or [0, 1, 2, …], where Monday is 0
+```go
+app.Clock(19, 5)    // "7:05 PM" or "19:05"
+app.Weekdays()      // From Sunday or from Monday on.
 
-@app.on("format")
-def format_changed(event):
-    show()          # Write all times anew.
+// Write all times anew.
+app.On("format", func(Event) { show() })
 ```
 
 Slint files have `Rosebush.use-24-hour` and `Rosebush.week-starts-on-monday`.
 
 ## Files
 
-| Folder | In Python | For |
+| Folder | In Go | For |
 | --- | --- | --- |
-| `ROSEBUSH_DATA` | `rosebush.DATA` | What only this app needs. It goes when the app is uninstalled. |
-| `ROSEBUSH_FILES` | `rosebush.FILES` | What other apps or the person can use as well, such as music, pictures and downloads. It stays. |
+| `ROSEBUSH_DATA` | `Data` | What only this app needs. It goes when the app is uninstalled. |
+| `ROSEBUSH_FILES` | `Files` | What other apps or the person can use as well, such as music, pictures and downloads. It stays. |
 
 Read and write both like any folder; neither needs a permission. `play`, covers, pictures and videos take files from both, and from the unpacked app.
 Put your files into a folder of their own in the shared one, and do not replace files of others.
@@ -779,11 +801,12 @@ only what comes after `ROSEBUSH_FILES`, never the whole path.
 Typing on the screen is slow, and files are on the phone anyway. An app can show a QR code that opens a page in the phone's browser, with nothing to install there.
 The manifest needs the permission `network`. To get one file, this is all:
 
-```python
-path = app.receive_file("Choose a picture", ["png", "jpg"])    # Or None if someone closed the code.
+```go
+path, err := app.ReceiveFile(FileRequest{Title: "Choose a picture", Extensions: []string{"png", "jpg"}})
 ```
 
-It shows the code, takes the file, and moves it into `rosebush.DATA`, or the `folder` that you name. `check=function` can look at the path first, and raise `ValueError` with words for the person.
+It shows the code, takes the file, and moves it into `Data`, or the `Folder` that you name. The error is `ErrClosed` if someone closed the code. `Check` can look at the path first, and
+return an error with words for the person.
 
 For anything else, bring an HTML file, in a folder of its own such as `web/`. `web/index.html`:
 
@@ -813,18 +836,19 @@ For anything else, bring an HTML file, in a folder of its own such as `web/`. `w
 
 And in the program:
 
-```python
-page = app.open_page("web/index.html")
-app.show(qr_code(page["address"], height=260))
+```go
+page, err := app.OpenPage("web/index.html", 10)
+app.Show(QRCode(page.Address).Height(260))
 
-@app.on("page-message")
-def sent(event):
-    things.append(event["data"]["add"])
-    app.answer_page(event, {"count": len(things)})
+app.On("page-message", func(event Event) {
+	data := event.Data.(Map)
+	things = append(things, data["add"].(string))
+	app.AnswerPage(event, Map{"count": len(things)})
+})
 ```
 
 - Rosebush adds `rosebush.css`, its look for plain HTML, and `rosebush.js`: `await Rosebush.send(json)` and `await Rosebush.sendFile(input.files[0])` return what
-  `answer_page` gives them, or throw an `Error` with the words from `refuse_page`. Without them, `POST` JSON to `send`, or a file to `file?name=cat.png`.
+  `AnswerPage` gives them, or throw an `Error` with the words from `RefusePage`. Without them, `POST` JSON to `send`, or a file to `file?name=cat.png`.
 - Use relative addresses. The browser gets all files in the folder of the page and below, except hidden ones. A page at the top of the app's folder is served alone, because the programs are beside it.
 - Answer every `page-message` within a minute. A file is at `path` until then: move or copy it first. Its `name` has no folders in it, but may exist already.
 - A page closes with `close-page`, when the app ends, or when nobody has used it for its `minutes` (10, up to a day). Its address is new every time, so show the code again after `page-closed`.
@@ -905,14 +929,16 @@ Stripped words are also missing in `text` and at both ends of `*`, but not in `h
 {"type": "voice-command", "intent": "AddItem", "text": "add oat milk to my shopping list", "heard": "could you please add the oat milk to my shopping list?", "slots": {"item": "oat milk"}}
 ```
 
-In Python:
+In Go:
 
-```python
-@app.on("voice-command")
-def said(event):
-    if event["intent"] == "AddItem":
-        items.append(event["slots"]["item"])
-        app.speak(f"Added {event['slots']['item']}.")
+```go
+app.On("voice-command", func(event Event) {
+	if event.Intent == "AddItem" {
+		item, _ := event.Slots["item"].(string)
+		items = append(items, item)
+		app.Speak("Added " + item + ".")
+	}
+})
 ```
 
 - If several sentences fit, the one with the fewest words in `*` wins, then the one with the fewest stripped words, then Rosebush itself, then the app whose `id` comes first in the alphabet.
@@ -942,15 +968,19 @@ An app is a normal program of the user that runs the service, so it opens device
 `deploy/install.sh` puts the service into the groups `gpio`, `i2c`, `spi`, `dialout` and `plugdev` where they exist. What else is needed on the Pi:
 
 - I²C, SPI and the serial pins are off at first: `sudo raspi-config`, Interface Options.
-- GPIO in Python: `sudo apt install python3-gpiozero python3-lgpio`
+- GPIO in Go: [go-gpiocdev](https://github.com/warthog618/go-gpiocdev) needs nothing else on the Pi.
 
-      from gpiozero import LED
-      pump = LED(17)
+      pump, err := gpiocdev.RequestLine("gpiochip0", 17, gpiocdev.AsOutput(0))
 
-      @app.on("entity-command")
-      def commanded(event):
-          pump.value = event["value"]
-          app.set_state("pump", event["value"])
+      app.On("entity-command", func(event Event) {
+          on, _ := event.Bool()
+          level := 0
+          if on {
+              level = 1
+          }
+          pump.SetValue(level)
+          app.SetState("pump", on)
+      })
 
 - USB serial devices work as they are. For raw USB (libusb), Linux lets only root in until a rule names the device. Put this into `/etc/udev/rules.d/60-lamp.rules`,
   with the numbers from `lsusb`, then run `sudo udevadm control --reload && sudo udevadm trigger`:
@@ -959,8 +989,8 @@ An app is a normal program of the user that runs the service, so it opens device
 
 - Two programs cannot use the same pin. The microphone and the speaker belong to Rosebush: use `play` and `transcribe`.
 
-An app cannot install system packages. Bring what it needs in the zip: a statically linked program, or Python packages beside `main.py`
-(`pip install --target`). A native program for the Pi must be built for `aarch64` and a glibc no newer than the Pi's.
+An app cannot install system packages. Bring what it needs in the zip. Programs in Go need nothing, because `pack` builds them without C. A program that uses
+C libraries must be built for `aarch64` and a glibc no newer than the Pi's.
 
 ## Other platforms
 
@@ -972,7 +1002,7 @@ The protocol, the toolkit and the Slint views do not depend on the platform. The
 | Android | no | yes | no, not from a dropped zip |
 | USB, GPIO, I²C, SPI | everything | only what Rosebush would pass through | everything |
 | Languages and libraries | any | those that compile to WASI | Rust or C with exactly the same Slint |
-| Cost on a Pi 3B+ | one process each, 10 to 20 MB for Python | the runtime, and slower code | the least |
+| Cost on a Pi 3B+ | one process each, 3 to 10 MB for the ones here | the runtime, and slower code | the least |
 | A crash takes down | the app | the app | the display |
 | Can be locked in | not yet | yes, by design | no |
 
@@ -1012,7 +1042,7 @@ other users of the computer cannot connect, dialogs carry the name of the app, a
 ## Finding problems
 
 - What a program prints goes to the log of the service, with the name of the app: Settings, Logs, or `journalctl -u rosebush -f`. So do the reasons for restarts.
-- The Python file prints failures of requests that nobody waited for.
+- The Go package prints failures of requests that nobody waited for.
 - To try a program by hand, let it start as an app. The token is valid only for the running app.
 - Drop the zip again to try a change, even with the same version.
 

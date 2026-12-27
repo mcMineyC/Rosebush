@@ -3,7 +3,17 @@
   "name": "Cinema",
   "version": "1.0",
   "api": 1,
-  "daemons": [{ "name": "main", "run": { "any": ["python3", "main.py"] } }],
+  "daemons": [
+    {
+      "name": "main",
+      "run": {
+        "linux-aarch64": ["bin/linux-aarch64/cinema"],
+        "linux-x86_64": ["bin/linux-x86_64/cinema"],
+        "macos-aarch64": ["bin/macos-aarch64/cinema"],
+        "macos-x86_64": ["bin/macos-x86_64/cinema"]
+      }
+    }
+  ],
   "permissions": ["audio"],
   "widgets": [{ "id": "clip", "name": "Clip", "size": "small" }]
 }

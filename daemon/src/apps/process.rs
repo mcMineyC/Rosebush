@@ -85,7 +85,7 @@ impl Process {
 
     fn start(&self, manifest: &Manifest, surroundings: &Surroundings) -> std::io::Result<Child> {
         let command = self.entry.command(&platform()).ok_or_else(|| std::io::Error::other("it has no program for this computer"))?;
-        // A program from the zip, or one that the system has, such as "python3".
+        // A program from the zip, or one that the system has, such as "sh".
         let own = surroundings.program.join(&command[0]);
         let mut process = if own.is_file() { Command::new(own) } else { Command::new(&command[0]) };
         std::fs::create_dir_all(surroundings.data)?;
@@ -102,7 +102,6 @@ impl Process {
             .env("ROSEBUSH_FILES", surroundings.shared)
             .env("ROSEBUSH_SOCKET", surroundings.socket)
             .env("ROSEBUSH_TOKEN", surroundings.token)
-            .env("PYTHONUNBUFFERED", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

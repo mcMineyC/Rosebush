@@ -3,7 +3,17 @@
   "name": "Probe",
   "version": "0.1",
   "api": 1,
-  "daemons": [{ "name": "main", "run": { "any": ["python3", "main.py"] } }],
+  "daemons": [
+    {
+      "name": "main",
+      "run": {
+        "linux-aarch64": ["bin/linux-aarch64/probe"],
+        "linux-x86_64": ["bin/linux-x86_64/probe"],
+        "macos-aarch64": ["bin/macos-aarch64/probe"],
+        "macos-x86_64": ["bin/macos-x86_64/probe"]
+      }
+    }
+  ],
   "permissions": ["home", "audio", "volume", "notifications"],
   "widgets": [{ "id": "broken", "size": "large" }],
   "views": { "broken": { "file": "broken.slint", "component": "Broken" } }

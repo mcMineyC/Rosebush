@@ -1,5 +1,5 @@
 //! Drops the example app into the running system and uses it like a person would, on the display and from Home Assistant.
-//! Needs macOS, the BlackHole 2ch loopback device and Python with aioesphomeapi:
+//! Needs macOS, the BlackHole 2ch loopback device, Go and Python with aioesphomeapi:
 //!   PYTHON=<python> cargo run --example apps_check -- <output folder>
 //! Everything plays into BlackHole, so the room stays quiet and is not recorded.
 #[path = "support/driver.rs"]
@@ -51,9 +51,7 @@ fn notified(ui: &MainWindow, text: &str) -> bool {
 /// Puts an app's zip into the drop folder of this check.
 fn drop_app(folder: &'static str) -> Step {
     act(move |_| {
-        let root = env!("CARGO_MANIFEST_DIR");
-        let target = rosebush_protocol::apps::drop_folder(&rosebush_protocol::data_directory());
-        assert!(Command::new("python3").arg(format!("{root}/scripts/pack_app.py")).arg(format!("{root}/{folder}")).arg(target).status().unwrap().success());
+        driver::pack(folder, &rosebush_protocol::apps::drop_folder(&rosebush_protocol::data_directory()));
     })
 }
 
@@ -61,7 +59,7 @@ fn drop_app(folder: &'static str) -> Step {
 fn programs(data: &Path) -> usize {
     let installed = data.to_string_lossy().into_owned();
     // Their working folder is the app's.
-    let open = Command::new("lsof").args(["-c", "/ython/", "-a", "-d", "cwd", "-Fn"]).output().unwrap();
+    let open = Command::new("lsof").args(["-a", "-d", "cwd", "-Fn"]).output().unwrap();
     String::from_utf8_lossy(&open.stdout).lines().filter(|line| line.contains(installed.trim_start_matches("/private"))).count()
 }
 

@@ -655,7 +655,7 @@ mod tests {
     use serde_json::json;
 
     fn manifest() -> Value {
-        json!({"id": "dev.example.lamp", "name": "Lamp", "version": "1.0", "api": 1, "daemons": [{"name": "main", "run": {"any": ["python3", "main.py"], "linux-aarch64": ["bin/lamp"]}}]})
+        json!({"id": "dev.example.lamp", "name": "Lamp", "version": "1.0", "api": 1, "daemons": [{"name": "main", "run": {"any": ["sh", "main.sh"], "linux-aarch64": ["bin/lamp"]}}]})
     }
 
     #[test]
@@ -663,7 +663,7 @@ mod tests {
         let manifest: Manifest = serde_json::from_value(manifest()).unwrap();
         assert_eq!(manifest.check(), Ok(()));
         assert_eq!(manifest.daemons[0].command("linux-aarch64").unwrap(), ["bin/lamp"]);
-        assert_eq!(manifest.daemons[0].command("macos-x86_64").unwrap(), ["python3", "main.py"]);
+        assert_eq!(manifest.daemons[0].command("macos-x86_64").unwrap(), ["sh", "main.sh"]);
         assert_eq!(DaemonEntry { name: "x".into(), run: [("linux-arm".into(), vec!["x".into()])].into() }.command("linux-aarch64"), None);
     }
 

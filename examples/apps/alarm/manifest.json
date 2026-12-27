@@ -1,12 +1,20 @@
 {
   "id": "dev.rosebush.alarm",
   "name": "Alarm",
-  "version": "1.1",
+  "version": "1.2",
   "api": 1,
   "description": "Wakes you up, once or every week.",
   "icon": "icon.png",
   "daemons": [
-    { "name": "main", "run": { "any": ["python3", "main.py"] } }
+    {
+      "name": "main",
+      "run": {
+        "linux-aarch64": ["bin/linux-aarch64/alarm"],
+        "linux-x86_64": ["bin/linux-x86_64/alarm"],
+        "macos-aarch64": ["bin/macos-aarch64/alarm"],
+        "macos-x86_64": ["bin/macos-x86_64/alarm"]
+      }
+    }
   ],
   "alarms": true,
   "permissions": ["audio", "volume", "notifications", "entities"],

@@ -78,7 +78,7 @@
     const pad = value => Uint8Array.from({ length: 64 }, (_, i) => (key[i] || 0) ^ value);
     return sha256(join(pad(0x5c), sha256(join(pad(0x36), message))));
   }
-  // The other half is `decrypt` in phone.py.
+  // The other half is `decrypt` in phone.go.
   function encrypt(key, message) {
     const start = crypto.getRandomValues(new Uint8Array(16)), secret = mac(key, letters("contents")), contents = letters(message);
     for (let at = 0; at < contents.length; at += 32) {

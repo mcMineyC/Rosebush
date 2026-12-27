@@ -1,12 +1,20 @@
 {
   "id": "dev.rosebush.plant",
   "name": "Plant",
-  "version": "1.0",
+  "version": "1.1",
   "api": 1,
   "description": "Watches the soil of a plant and waters it.",
   "icon": "icon.png",
   "daemons": [
-    { "name": "main", "run": { "any": ["python3", "main.py"] } }
+    {
+      "name": "main",
+      "run": {
+        "linux-aarch64": ["bin/linux-aarch64/plant"],
+        "linux-x86_64": ["bin/linux-x86_64/plant"],
+        "macos-aarch64": ["bin/macos-aarch64/plant"],
+        "macos-x86_64": ["bin/macos-x86_64/plant"]
+      }
+    }
   ],
   "permissions": ["entities", "audio", "microphone", "voice-commands", "notifications", "hardware"],
   "widgets": [

@@ -26,7 +26,7 @@ makes a [release](https://github.com/mcMineyC/Rosebush/releases) of them, with t
 - `sudo apt purge rosebush` deletes that data too, `sudo apt remove rosebush` keeps it.
 - Removing `rosebush-apps` leaves the apps installed. Uninstall them on the display.
 
-The Mac app and the AppImage run the service only while their window is open. For videos, install ffmpeg; apps need Python 3.
+The Mac app and the AppImage run the service only while their window is open. For videos, install ffmpeg.
 
 ## Try it on your computer
 
@@ -204,7 +204,7 @@ Drop the zip file of an app into `~/.local/share/rosebush/apps/drop`. Then open 
 - Apps can put widgets on the For you page and entities into Home Assistant, and use hardware on USB and GPIO.
 - They run as ordinary programs without a sandbox, so only install those you trust. They do not run on Android.
 
-To try one: `scripts/pack_app.py examples/apps/plant ~/.local/share/rosebush/apps/drop/`
+To try one: `go run ./tools/pack examples/apps/plant ~/.local/share/rosebush/apps/drop/`, with [Go](https://go.dev) installed.
 
 [docs/apps.md](docs/apps.md) explains how they work and how to write one, with all messages.
 
@@ -269,9 +269,9 @@ A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
   the Sendspin player (`daemon/src/sendspin.rs`), the media controls (`daemon/src/remote.rs`) and the pages for phones (`daemon/src/pages.rs`).
   It runs without the display and keeps its settings in `daemon.json` beside `settings.json`. Sounds and wake words are in `assets/voice/`, with their licences.
 - `daemon/src/apps/`: installs and runs apps. `src/apps.rs` shows them, `src/layout.rs` arranges their views, `src/embed.rs` runs their
-  Slint files, `ui/toolkit.slint` is what those can import. `sdk/python/` and `examples/apps/` are for those who write apps.
+  Slint files, `ui/toolkit.slint` is what those can import. `sdk/rosebush/`, `tools/pack/` and `examples/apps/`, all in Go, are for those who write apps.
 - `packaging/`: what makes the packages, for `.github/workflows/build.yml`.
-- `scripts/icons.py`: draws the icons of Rosebush and the apps from Material Symbols.
+- `tools/icons/`: draws the icons of Rosebush and the apps from Material Symbols.
 - `src/companion.rs`: notifications through Home Assistant's `mobile_app` integration.
 - `ui/calendar.slint`: the calendar card.
 - `src/icons.rs`, `assets/icons/`: icon names and fonts, with the licence.
@@ -284,7 +284,8 @@ A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
 
 These open a window and touch it by themselves. Leave it alone meanwhile.
 
-    cargo test --workspace
+    cargo test --workspace          # needs Go too
+    go test ./...
     cargo run --example ui_check -- screenshots
     cargo run --example e2e_check -- screenshots
     PYTHON=<python with aioesphomeapi> cargo run --example voice_check -- screenshots

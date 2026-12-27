@@ -132,9 +132,7 @@ fn main() {
     let steps = vec![
         until("the connection", |ui| ui.global::<rosebud::Voice>().get_wake_words().row_count() > 1),
         act(|_| {
-            let root = env!("CARGO_MANIFEST_DIR");
-            let target = rosebush_protocol::apps::drop_folder(&rosebush_protocol::data_directory());
-            assert!(Command::new("python3").arg(format!("{root}/scripts/pack_app.py")).arg(format!("{root}/examples/support/cinema")).arg(target).status().unwrap().success());
+            driver::pack("examples/support/cinema", &rosebush_protocol::apps::drop_folder(&rosebush_protocol::data_directory()));
         }),
         until("the app", move |ui| status(ui) == "needs-review"),
         act(|ui| ui.global::<Apps>().invoke_command(APP.into(), "allow".into())),
@@ -183,7 +181,7 @@ fn main() {
         act(|ui| tap_bar(ui, 32.)),
         until("it goes on", |ui| says(ui, "\"playing\"") && video(ui).1.position > 10.),
         act(|ui| tap_bar(ui, -86.)),
-        until("silence", |ui| video(ui).1.muted && says(ui, "\"muted\": true")),
+        until("silence", |ui| video(ui).1.muted && says(ui, "\"muted\":true")),
         act(|ui| tap_bar(ui, -86.)),
         until("sound", |ui| !video(ui).1.muted),
         act(|ui| tap_bar(ui, -30.)),

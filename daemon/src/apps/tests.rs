@@ -6,48 +6,26 @@ use rosebush_protocol::apps::drop_folder;
 use crate::commands::Order;
 use rosebush_protocol::{Event, Request, Screen, from_line};
 
-const SDK: &str = include_str!("../../../sdk/python/rosebush.py");
-const PROGRAM: &str = r#"
-import os, sys, rosebush
-app = rosebush.App()
+/// Builds a Go program of this repository. Tests need Go for this.
+fn program(source: &str) -> Vec<u8> {
+    // Tests run at the same time, so each has a folder of its own.
+    let target = temporary(&source.replace(std::path::MAIN_SEPARATOR, "-")).join("main");
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+    let built = std::process::Command::new("go").args(["build", "-o"]).arg(&target).arg(source).current_dir(root).env("CGO_ENABLED", "0").status().expect("the tests need Go");
+    assert!(built.success(), "{source}");
+    let contents = fs::read(&target).unwrap();
+    fs::remove_dir_all(target.parent().unwrap()).unwrap();
+    contents
+}
 
-def refused(kind, **data):
-    try:
-        app.ask(kind, **data)
-    except rosebush.Refused as error:
-        return str(error)
-    return ""
-
-@app.on("input")
-def used(event):
-    if event["id"] == "ask":
-        app.show(rosebush.text(app.dialog("Sure?", buttons=["No", "Yes"])))
-    elif event["id"] == "crash":
-        os._exit(3)
-    elif event["id"] == "limits":
-        app.show(rosebush.column(
-            rosebush.text(refused("call-service", domain="light", service="turn_on")),
-            rosebush.text(refused("nonsense")),
-            rosebush.text(refused("show", root={"type": "image", "src": "../../../daemon.json"})),
-            rosebush.text(refused("set-state", entity="mode", state="Loud")),
-            rosebush.text(os.environ["HOME"]),
-            rosebush.text(refused("show", root={"type": "image", "src": os.path.join(rosebush.FILES, "shared.png")})),
-            rosebush.text(refused("set-voice-commands", sentences="[Dim]\ndim it")),
-        ))
-
-@app.on("entity-command")
-def command(event):
-    app.set_state(event["entity"], event["value"])
-
-app.set_entities(rosebush.entity("select", "mode", "Mode", options=["Quiet", "Bright"], state="Quiet"))
-app.set_properties("State", level=0.5)
-app.show(rosebush.column(rosebush.button("ask", "Ask"), rosebush.image("icon.png"), rosebush.video("film", "icon.png", ("play", "sound")), rosebush.video("live", "https://example.org/a.m3u8")))
-app.run()
-"#;
+/// Where an app's manifest wants its program for this computer.
+fn place(manifest: &str) -> String {
+    serde_json::from_str::<Manifest>(manifest).unwrap().daemons[0].command(&rosebush_protocol::apps::platform()).unwrap()[0].clone()
+}
 
 fn manifest(version: &str, permissions: &str) -> String {
     format!(r#"{{"id": "dev.example.test", "name": "Test", "version": "{version}", "api": 1, "icon": "icon.png", "permissions": {permissions},
-        "daemons": [{{"name": "main", "run": {{"any": ["python3", "main.py"]}}}}]}}"#)
+        "daemons": [{{"name": "main", "run": {{"any": ["main"]}}}}]}}"#)
 }
 
 struct Display(BufReader<UnixStream>);
@@ -95,9 +73,10 @@ fn an_app_lives_its_whole_life() {
     settings.save(&folder).unwrap();
     let service = Service::start(&folder).unwrap();
     let mut display = Display::connect(&folder);
+    let life = program("./daemon/src/apps/tests/life");
     let drop = |version: &str, permissions: &str| {
         let partial = folder.join("partial");
-        pack(&partial, &[("manifest.json", &manifest(version, permissions)), ("main.py", PROGRAM), ("rosebush.py", SDK), ("icon.png", "x")]);
+        pack(&partial, &[("manifest.json", manifest(version, permissions).as_bytes()), ("main", &life), ("icon.png", b"x")]);
         fs::rename(partial, drop_folder(&folder).join(format!("test-{version}.zip"))).unwrap();
     };
 
@@ -192,21 +171,6 @@ fn until(what: &str, mut holds: impl FnMut() -> bool) {
 
 #[test]
 fn an_app_takes_its_voice_commands_from_the_assistant() {
-    const LISTENER: &str = r#"
-import rosebush
-app = rosebush.App()
-
-@app.on("voice-command")
-def said(event):
-    app.show(rosebush.text(f"{event['intent']}: {event['text']} {event['slots']}"))
-
-app.set_voice_commands("[Dim]\ndim [my] $lamp{lamp} to (0..100){level} [percent]", {"lamp": ["desk", "shelf"]}, strip=True)
-try:
-    app.set_voice_commands("[Dim]\ndim (it")
-except rosebush.Refused as error:
-    app.show(rosebush.text(str(error)))
-app.run()
-"#;
     let folder = temporary("spoken");
     let mut settings = Settings::default();
     (settings.voice.enabled, settings.sendspin.enabled, settings.remote.enabled) = (false, false, false);
@@ -214,7 +178,7 @@ app.run()
     let service = Service::start(&folder).unwrap();
     let mut display = Display::connect(&folder);
     let partial = folder.join("partial");
-    pack(&partial, &[("manifest.json", &manifest("1.0", r#"["voice-commands"]"#)), ("main.py", LISTENER), ("rosebush.py", SDK), ("icon.png", "x")]);
+    pack(&partial, &[("manifest.json", manifest("1.0", r#"["voice-commands"]"#).as_bytes()), ("main", &program("./daemon/src/apps/tests/voice")), ("icon.png", b"x")]);
     fs::rename(partial, drop_folder(&folder).join("spoken.zip")).unwrap();
     display.wait_for_status(AppStatus::NeedsReview);
     display.command(AppCommand::Allow);
@@ -224,7 +188,7 @@ app.run()
     assert!(service.find_command("Turn on the light.", "", false).is_none());
     let Some(Found::App(command)) = service.find_command("Hey Jarvis, please dim the desk to 40%.", "Hey Jarvis", false) else { panic!("it is for the app") };
     service.tell_apps(command);
-    assert_eq!(display.wait_for_view().text, "Dim: dim desk to 40 percent {'lamp': 'desk', 'level': 40}");
+    assert_eq!(display.wait_for_view().text, "Dim: dim desk to 40 percent, desk at 40");
 
     // Rosebush knows the app by its name, and has commands of its own.
     let own = |text| match service.find_command(text, "", false) {
@@ -254,7 +218,9 @@ fn the_counter_counts() {
     let service = Service::start(&folder).unwrap();
     let mut display = Display::connect(&folder);
     let partial = folder.join("partial");
-    pack(&partial, &[("manifest.json", block("```json manifest\n")), ("main.py", block("```python counter\n")), ("rosebush.py", SDK)]);
+    let (about, source) = (block("```json manifest\n"), folder.join("main.go"));
+    fs::write(&source, block("```go counter\n")).unwrap();
+    pack(&partial, &[("manifest.json", about.as_bytes()), (&place(about), &program(source.to_str().unwrap()))]);
     fs::rename(partial, drop_folder(&folder).join("counter.zip")).unwrap();
     display.wait_for_status(AppStatus::NeedsReview);
     let command = |display: &Display, command| display.0.get_ref().write_all(to_line(&Request::App { app: "dev.example.counter".into(), command }).as_bytes()).unwrap();
@@ -285,14 +251,12 @@ fn the_alarm_rings_until_someone_stops_it() {
     let service = Service::start(&folder).unwrap();
     let mut display = Display::connect(&folder);
     let partial = folder.join("partial");
+    let about = include_str!("../../../examples/apps/alarm/manifest.json");
     let files = [
-        ("manifest.json", include_str!("../../../examples/apps/alarm/manifest.json")),
-        ("main.py", include_str!("../../../examples/apps/alarm/main.py")),
-        ("schedule.py", include_str!("../../../examples/apps/alarm/schedule.py")),
-        ("ui/alarms.slint", include_str!("../../../examples/apps/alarm/ui/alarms.slint")),
-        ("sound.py", include_str!("../../../examples/apps/alarm/sound.py")),
-        ("rosebush.py", SDK),
-        ("icon.png", "x"),
+        ("manifest.json", about.as_bytes()),
+        (&place(about), &program("./examples/apps/alarm")),
+        ("ui/alarms.slint", include_bytes!("../../../examples/apps/alarm/ui/alarms.slint")),
+        ("icon.png", b"x"),
     ];
     pack(&partial, &files);
     fs::rename(partial, drop_folder(&folder).join("alarm.zip")).unwrap();
@@ -355,36 +319,6 @@ fn the_alarm_rings_until_someone_stops_it() {
 /// A browser and an app, by way of the code on the screen.
 #[test]
 fn phones_reach_the_pages_of_an_app() {
-    const PROGRAM: &str = r#"
-import os, rosebush
-app = rosebush.App()
-
-def check(path):
-    if open(path).read() == "bad":
-        raise ValueError("That is a bad one")
-
-@app.on("input")
-def used(event):
-    if event["id"] == "receive":
-        path = app.receive_file("A note", ["txt"], check=check)
-        app.show(rosebush.text(f"{os.path.relpath(path, rosebush.DATA)}: {open(path).read()}" if path else "nothing"))
-    elif event["id"] == "open":
-        app.show(rosebush.qr_code(app.open_page("web/index.html")["address"]))
-    elif event["id"] == "leave":
-        os._exit(0)
-
-@app.on("page-message")
-def sent(event):
-    if event["data"] == "no":
-        app.refuse_page(event, "Not that")
-    elif event["file"]:
-        app.answer_page(event, open(event["file"]["path"]).read())
-    else:
-        app.answer_page(event, {"doubled": event["data"]["number"] * 2})
-
-app.show(rosebush.text("ready"))
-app.run()
-"#;
     let folder = temporary("app-pages");
     let mut settings = Settings::default();
     (settings.voice.enabled, settings.sendspin.enabled, settings.remote.enabled, settings.upload_port) = (false, false, false, 0);
@@ -392,7 +326,7 @@ app.run()
     let service = Service::start(&folder).unwrap();
     let mut display = Display::connect(&folder);
     let partial = folder.join("partial");
-    pack(&partial, &[("manifest.json", &manifest("1.0", r#"["network"]"#)), ("main.py", PROGRAM), ("rosebush.py", SDK), ("icon.png", "x"), ("web/index.html", "<p>"), ("web/more.js", "1")]);
+    pack(&partial, &[("manifest.json", manifest("1.0", r#"["network"]"#).as_bytes()), ("main", &program("./daemon/src/apps/tests/pages")), ("icon.png", b"x"), ("web/index.html", b"<p>"), ("web/more.js", b"1")]);
     fs::rename(partial, drop_folder(&folder).join("pages.zip")).unwrap();
     display.wait_for_status(AppStatus::NeedsReview);
     display.command(AppCommand::Allow);
@@ -426,7 +360,7 @@ app.run()
     display.input("open");
     let address = display.wait_for_view().text;
     let get = |name: &str| client.get(format!("{address}{name}")).send().unwrap().status().as_u16();
-    assert_eq!((get(""), get("more.js"), get("rosebush.js"), get("main.py"), get("..%2Fmain.py")), (200, 200, 200, 404, 404));
+    assert_eq!((get(""), get("more.js"), get("rosebush.js"), get("main"), get("..%2Fmain")), (200, 200, 200, 404, 404));
     assert_eq!(post(format!("{address}send"), "{\"number\": 21}"), (200, "{\"doubled\":42}".into()));
     assert_eq!(post(format!("{address}send"), "\"no\""), (400, "Not that".into()));
     assert_eq!(post(format!("{address}file?name=b"), "content"), (200, "\"content\"".into()));
