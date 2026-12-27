@@ -27,6 +27,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         signals
     };
     let service = Service::start_in(&rosebush_protocol::find_data_directory()?, &rosebush_protocol::home_directory())?;
+    if std::env::args().nth(1).as_deref() == Some("--with-display") {
+        std::thread::spawn(|| {
+            // The display holds the other end and never writes. This returns when it is gone.
+            let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+            // SAFETY: a plain call. The signal goes to the `sigwait` below.
+            unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        });
+    }
     let mut signal = 0;
     // SAFETY: as above.
     unsafe { libc::sigwait(&signals, &mut signal) };

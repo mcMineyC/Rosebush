@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+# Those of scripts/deploy.sh would be used instead of the ones in this package.
+for name in rosebud rosebush; do
+    if [ -f "/etc/systemd/system/$name.service" ] && [ ! -L "/etc/systemd/system/$name.service" ]; then
+        echo "scripts/deploy.sh has installed Rosebush here. Remove that first:" >&2
+        echo "  sudo systemctl disable --now rosebud rosebush" >&2
+        echo "  sudo rm /etc/systemd/system/rosebud.service /etc/systemd/system/rosebush.service /usr/local/bin/rosebud /usr/local/bin/rosebush" >&2
+        echo "Its settings stay in ~/.local/share/rosebush." >&2
+        exit 1
+    fi
+done

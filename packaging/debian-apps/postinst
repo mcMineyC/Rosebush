@@ -1,0 +1,18 @@
+#!/bin/sh
+# Hands the apps to Rosebush, which takes zip files out of its drop folder. So they cannot belong to this package there.
+set -e
+[ "$1" = configure ] || exit 0
+data=/var/lib/rosebush
+# Settings, Storage can have moved the data to another disk.
+if [ -s "$data/location" ]; then data=$(cat "$data/location"); fi
+if [ ! -d "$data" ]; then
+    echo "Rosebush's data should be in $data, but it is not there. Connect its disk, then run: sudo dpkg-reconfigure rosebush-apps" >&2
+    exit 0
+fi
+for zip in /usr/share/rosebush/apps/*.zip; do
+    name=$(basename "$zip")
+    # Installed before, and perhaps uninstalled on purpose since.
+    if cmp -s "$zip" "$data/apps/archive/$name"; then continue; fi
+    # Under another name first, so that Rosebush never finds half a file.
+    runuser -u rosebush -- sh -c 'umask 077; mkdir -p "$1/apps/drop" && cp "$2" "$1/apps/drop/$3.part" && mv "$1/apps/drop/$3.part" "$1/apps/drop/$3"' sh "$data" "$zip" "$name"
+done

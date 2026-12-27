@@ -1,0 +1,7 @@
+#!/bin/sh
+# Asks for the address of Home Assistant and an access token, for the account that Rosebush runs as.
+set -eu
+[ "$(id -u)" = 0 ] || { echo "Run with sudo."; exit 1; }
+cd /
+runuser -u rosebush -- env HOME=/var/lib/rosebush XDG_DATA_HOME=/var/lib rosebud configure
+systemctl restart rosebud

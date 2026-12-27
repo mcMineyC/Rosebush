@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+[ "$1" = configure ] || exit 0
+if ! getent passwd rosebush >/dev/null; then
+    adduser --system --group --home /var/lib/rosebush --shell /usr/sbin/nologin rosebush
+fi
+install -d -o rosebush -g rosebush -m 700 /var/lib/rosebush
+# Sound, and what apps need for hardware. Not every system has all of these.
+for group in audio gpio i2c spi dialout plugdev; do
+    if getent group "$group" >/dev/null; then usermod -aG "$group" rosebush; fi
+done
+# Only at the first installation, so that a service that someone turned off stays off.
+[ -n "$2" ] || systemctl enable rosebush rosebud
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    for name in rosebush rosebud; do
+        if systemctl --quiet is-enabled "$name"; then systemctl restart "$name" || true; fi
+    done
+fi
+[ -n "$2" ] || echo "Connect Home Assistant on the display, or with: sudo rosebush-configure"

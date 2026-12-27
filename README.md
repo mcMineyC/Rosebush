@@ -5,6 +5,29 @@ Built with [Slint](https://slint.dev) and its [Material 3 components](https://ma
 
 ![Home control](docs/home-control.png)
 
+## Install it
+
+Every push to `main` builds these, under [Actions](https://github.com/mcMineyC/Rosebush/actions/workflows/build.yml), Artifacts. A tag such as `v0.1.0`, the
+version in `Cargo.toml`, makes a [release](https://github.com/mcMineyC/Rosebush/releases) of them.
+
+| File | For |
+|---|---|
+| `rosebush.deb` | Raspberry Pi OS or Debian, 64-bit ARM, Bookworm or newer: `sudo apt install ./rosebush.deb` |
+| `rosebush-apps.deb` | The apps of `examples/apps`, for the same. Allow each in Settings, Apps. |
+| `apps.zip` | The same apps for everything else. Unpack it, and drop the zip files in it as described under [Apps](#apps). |
+| `rosebush.apk` | Android 9 or newer, 64-bit ARM |
+| `Rosebush-macos.zip` | Macs with Intel and Apple chips. It is not notarized by Apple: after the first try to open it, allow it in System Settings, Privacy & Security. |
+| `Rosebush.AppImage` | Linux on x86_64, with a desktop: `chmod +x Rosebush.AppImage`, then run it |
+
+`rosebush.deb` takes over the screen, without a desktop, and starts at boot. It runs as an account of its own, `rosebush`, so:
+
+- Its data is in `/var/lib/rosebush` and not in `~/.local/share/rosebush`, and apps are dropped into `/var/lib/rosebush/apps/drop`.
+- `sudo rosebush-configure` asks for the address and token of Home Assistant.
+- `sudo apt purge rosebush` deletes that data too, `sudo apt remove rosebush` keeps it.
+- Removing `rosebush-apps` leaves the apps installed. Uninstall them on the display.
+
+The Mac app and the AppImage run the service only while their window is open. For videos, install ffmpeg; apps need Python 3.
+
 ## Try it on your computer
 
     scripts/run.sh
@@ -181,7 +204,13 @@ Needs Android Studio with an NDK, `rustup target add aarch64-linux-android`, and
 The app holds both the display and the service. It calls itself "Rosebush phone" in Home Assistant.
 For the emulator on an Intel Mac, use `scripts/android.sh x86_64-linux-android`.
 
+Android only updates an app that is signed with the same key. The script signs with Android Studio's debug key unless `ROSEBUSH_KEYSTORE` and
+`ROSEBUSH_KEYSTORE_PASSWORD` name another. GitHub uses a key of its own, from the secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`.
+To go from one to the other, uninstall the app first, which deletes its settings.
+
 ## Put it on the Pi
+
+This installs your own build for your own account. For the finished package, see [Install it](#install-it). Use one or the other.
 
 Needs 64-bit Raspberry Pi OS Lite (Bookworm or newer) with SSH on. Build `dist/rosebud` and `dist/rosebush` first, as described below.
 Voice needs a USB microphone and a speaker.
@@ -223,6 +252,8 @@ A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
   It runs without the display and keeps its settings in `daemon.json` beside `settings.json`. Sounds and wake words are in `assets/voice/`, with their licences.
 - `daemon/src/apps/`: installs and runs apps. `src/apps.rs` shows them, `src/layout.rs` arranges their views, `src/embed.rs` runs their
   Slint files, `ui/toolkit.slint` is what those can import. `sdk/python/` and `examples/apps/` are for those who write apps.
+- `packaging/`: what makes the packages, for `.github/workflows/build.yml`.
+- `scripts/icons.py`: draws the icons of Rosebush and the apps from Material Symbols.
 - `src/companion.rs`: notifications through Home Assistant's `mobile_app` integration.
 - `ui/calendar.slint`: the calendar card.
 - `src/icons.rs`, `assets/icons/`: icon names and fonts, with the licence.

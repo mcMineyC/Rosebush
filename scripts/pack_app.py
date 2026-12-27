@@ -14,6 +14,17 @@ if len(sys.argv) != 3:
 folder, target = sys.argv[1:]
 with open(os.path.join(folder, "manifest.json"), encoding="utf-8") as file:
     manifest = json.load(file)
+
+
+def add(package, path, name):
+    """Without the time of the file, so that the same app always makes the same zip."""
+    about = zipfile.ZipInfo.from_file(path, name)
+    about.date_time = (1980, 1, 1, 0, 0, 0)
+    about.compress_type = zipfile.ZIP_DEFLATED
+    with open(path, "rb") as file:
+        package.writestr(about, file.read())
+
+
 os.makedirs(target, exist_ok=True)
 result = os.path.join(target, f"{manifest['id']}-{manifest['version']}.zip")
 sdk = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sdk", "python", "rosebush.py")
@@ -24,8 +35,8 @@ with zipfile.ZipFile(result + ".part", "w", zipfile.ZIP_DEFLATED) as package:
         for name in sorted(names):
             if not name.startswith("."):
                 path = os.path.join(place, name)
-                package.write(path, os.path.relpath(path, folder))
+                add(package, path, os.path.relpath(path, folder))
     if not os.path.exists(os.path.join(folder, "rosebush.py")):
-        package.write(sdk, "rosebush.py")
+        add(package, sdk, "rosebush.py")
 os.replace(result + ".part", result)
 print(result)

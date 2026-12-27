@@ -54,6 +54,7 @@ javac --release 11 -Xlint:-options -cp "$platform" -d "$work/classes" android/ja
 # Android only updates an app that has the same signature, so keep this key.
 key="${ROSEBUSH_KEYSTORE:-$HOME/.android/debug.keystore}"
 [ -f "$key" ] || keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
-"$tools/apksigner" sign --ks "$key" --ks-pass pass:android --out dist/rosebush.apk "$work/aligned.apk"
+export ROSEBUSH_KEYSTORE_PASSWORD="${ROSEBUSH_KEYSTORE_PASSWORD:-android}"
+"$tools/apksigner" sign --ks "$key" --ks-pass env:ROSEBUSH_KEYSTORE_PASSWORD --out dist/rosebush.apk "$work/aligned.apk"
 "$tools/apksigner" verify dist/rosebush.apk
 ls -lh dist/rosebush.apk

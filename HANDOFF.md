@@ -8,9 +8,9 @@ everything is in `README.md`; this file holds only what is not there.
 - Goal: a working prototype, in theory on a Raspberry Pi, tested in full on a Mac.
 - On the Mac: works against the real Home Assistant, voice included. After all branches were
   merged, the unit tests, `ui_check`, `e2e_check`, `satellite_check`, `apps_check`, `voice_check` and `sendspin_check` pass.
-- On a Pi: never built or run. `dist/rosebush` dates from December 21, before the split into two
+- On a Pi: never run. GitHub builds `rosebush.deb` for it and installs it in a container, without a screen. `dist/rosebush` dates from December 21, before the split into two
   programs, and `dist/rosebud` does not exist. Build both before running `scripts/deploy.sh`.
-- Everything is merged into `main`, which is on GitHub as the private repository `mcMineyC/Rosebush`.
+- Everything is merged into `main`, which is on GitHub as the public repository `mcMineyC/Rosebush`.
 
 ## Commit your changes
 

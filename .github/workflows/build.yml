@@ -1,0 +1,159 @@
+# Builds everything that people can install. A tag like v0.1.0 also makes a release of it.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  debian:
+    name: Raspberry Pi and apps
+    runs-on: ubuntu-24.04-arm
+    # The oldest system that the packages are for.
+    container: debian:bookworm
+    steps:
+      - name: Install what the build needs
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl dpkg-dev git pkg-config python3 zip libgbm-dev libinput-dev libudev-dev libxkbcommon-dev libfontconfig-dev libasound2-dev
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+      # The folder belongs to another account than the one in the container.
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p rosebud -p rosebush --no-default-features --features kiosk
+      - run: packaging/deb.sh
+      - run: packaging/apps.sh
+      - name: Install the packages and see whether the service takes the apps
+        run: |
+          dpkg-deb --info dist/rosebush.deb
+          dpkg-deb --contents dist/rosebush.deb
+          apt-get install -y --no-install-recommends ./dist/rosebush.deb ./dist/rosebush-apps.deb
+          ls -l /var/lib/rosebush/apps/drop
+          ldd /usr/bin/rosebud /usr/bin/rosebush
+          runuser -u rosebush -- env HOME=/var/lib/rosebush XDG_DATA_HOME=/var/lib timeout 15 rosebush || [ $? = 124 ] || [ $? = 0 ]
+          ls /var/lib/rosebush/apps/installed
+          [ "$(ls /var/lib/rosebush/apps/installed | wc -l)" = "$(ls -d examples/apps/*/ | wc -l)" ]
+          apt-get purge -y rosebush-apps rosebush
+          [ ! -e /var/lib/rosebush ]
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debian
+          path: |
+            dist/rosebush.deb
+            dist/rosebush-apps.deb
+            dist/apps.zip
+          if-no-files-found: error
+
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target aarch64-linux-android && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install the Android platform
+        run: (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" > /dev/null
+      - name: Build and sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          if [ -n "$KEYSTORE" ]; then
+            printf %s "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/rosebush.keystore"
+            export ROSEBUSH_KEYSTORE="$RUNNER_TEMP/rosebush.keystore" ROSEBUSH_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::error::A release needs the secrets ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD."
+            exit 1
+          else
+            # Pull requests from forks do not get the key.
+            echo "::warning::Signed with a throwaway key. This does not update an installed Rosebush."
+            mkdir -p "$HOME/.android"
+          fi
+          scripts/android.sh
+          rm -f "$RUNNER_TEMP/rosebush.keystore"
+          "$(ls -d "$ANDROID_HOME"/build-tools/[0-9]* | sort -V | tail -1)/apksigner" verify --print-certs dist/rosebush.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: dist/rosebush.apk
+          if-no-files-found: error
+
+  macos:
+    name: Mac
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: packaging/macos.sh
+      - run: lipo -info dist/Rosebush.app/Contents/MacOS/rosebud dist/Rosebush.app/Contents/libexec/rosebush
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: dist/Rosebush-macos.zip
+          if-no-files-found: error
+
+  appimage:
+    name: Linux
+    runs-on: ubuntu-24.04
+    # An old one, because programs built here run on this and newer systems.
+    container: debian:bookworm
+    steps:
+      - name: Install what the build needs
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl file git pkg-config libfontconfig-dev libasound2-dev xvfb xauth libgl1 libgl1-mesa-dri libegl1 libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libxkbcommon-x11-0
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --release --locked -p rosebud -p rosebush
+      - run: packaging/appimage.sh
+      - name: Start it, and see whether the display finds its service
+        run: |
+          ldd target/release/rosebud target/release/rosebush
+          export XDG_DATA_HOME="$RUNNER_TEMP/data"
+          mkdir -p "$XDG_DATA_HOME"
+          xvfb-run -a timeout 20 dist/Rosebush.AppImage --appimage-extract-and-run > log.txt 2>&1 || true
+          cat log.txt
+          grep -q "Connected to rosebush" log.txt
+          sleep 3
+          # The service has to end with the display.
+          ! grep -l libexec/rosebush /proc/[0-9]*/cmdline 2>/dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: dist/Rosebush.AppImage
+          if-no-files-found: error
+
+  release:
+    name: Release
+    if: github.ref_type == 'tag'
+    needs: [debian, android, macos, appimage]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

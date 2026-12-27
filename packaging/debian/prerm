@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+[ "$1" = remove ] || exit 0
+if [ -d /run/systemd/system ]; then
+    systemctl stop rosebud rosebush || true
+    # The text console that the display took the place of.
+    systemctl start getty@tty1 || true
+fi
+systemctl disable rosebud rosebush || true
