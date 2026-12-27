@@ -4,6 +4,7 @@
 mod api;
 mod audio;
 mod proto;
+mod timers;
 mod wake;
 
 use crate::Service;
@@ -26,6 +27,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use timers::{Due, Timers};
 pub use audio::{DUCKED, Speaker, check_sound, devices as sound_devices, output_device};
 pub use wake::WAKE_WORDS;
 
@@ -351,15 +353,6 @@ fn announce(settings: &VoiceSettings) -> Result<ServiceDaemon, mdns_sd::Error> {
     Ok(daemon)
 }
 
-/// Someone set it by voice, without Home Assistant.
-struct Timer {
-    end: Instant,
-    /// Such as "10 minutes".
-    name: String,
-    /// What the screen says when it rings.
-    done: String,
-}
-
 struct Engine {
     service: Arc<Service>,
     settings: VoiceSettings,
@@ -416,7 +409,7 @@ struct Engine {
     silent: bool,
     /// As soon as the answer to that is over.
     silent_soon: bool,
-    timers: Vec<Timer>,
+    timers: Timers,
     /// What the ringing timer says, while someone talks. It rings on after that unless they stop it.
     interrupted: Option<String>,
     /// The notification sound plays.
@@ -429,6 +422,7 @@ struct Engine {
 
 impl Engine {
     fn new(service: Arc<Service>, settings: VoiceSettings, home_assistant: String, folder: PathBuf, events: Sender<Event>) -> Self {
+        let timers = Timers::load(&folder);
         Self {
             service,
             settings,
@@ -469,7 +463,7 @@ impl Engine {
             muted: false,
             silent: false,
             silent_soon: false,
-            timers: Vec::new(),
+            timers,
             interrupted: None,
             chiming: false,
             heard: String::new(),
@@ -664,10 +658,15 @@ impl Engine {
         // One at a time.
         if self.phase != Phase::Ringing
             && self.interrupted.is_none()
-            && let Some(index) = self.timers.iter().position(|timer| Instant::now() >= timer.end)
+            && let Some(due) = self.timers.due()
         {
-            let timer = self.timers.remove(index);
-            self.ring(timer.done);
+            match due {
+                Due::Ring(done) => self.ring(done),
+                Due::Missed(name) => {
+                    log::warn!("A timer ended while Rosebush was off, too long ago to ring now");
+                    self.set_note(format!("The timer for {name} did not ring, because Rosebush was off."));
+                }
+            }
         }
         if !self.note.is_empty() && self.note_since.elapsed() > NOTE_TIME {
             self.set_note(String::new());
@@ -821,8 +820,11 @@ impl Engine {
         self.update_microphone();
         if let Some(done) = self.interrupted.take() {
             self.ring(done);
-        } else if self.silent_soon {
-            self.silence();
+        } else {
+            self.timers.rang();
+            if self.silent_soon {
+                self.silence();
+            }
         }
     }
 
@@ -1087,7 +1089,8 @@ impl Engine {
             }
             Order::SetTimer { length, name } => {
                 let answer = format!("Timer set for {name}.");
-                self.timers.push(Timer { end: Instant::now() + length, done: format!("Your timer for {name} is done"), name });
+                let done = format!("Your timer for {name} is done");
+                self.timers.add(length, name, done);
                 Some(answer)
             }
             Order::StopTimer => {
@@ -1095,15 +1098,15 @@ impl Engine {
                     None
                 } else {
                     // One of Home Assistant's, perhaps.
-                    let Some(next) = (0..self.timers.len()).min_by_key(|index| self.timers[*index].end) else { return false };
-                    Some(format!("Stopped the timer for {}.", self.timers.remove(next).name))
+                    let Some(next) = self.timers.stop_next() else { return false };
+                    Some(format!("Stopped the timer for {}.", next.name))
                 }
             }
             Order::SnoozeTimer => {
                 let Some(done) = self.interrupted.take() else { return false };
                 let name = format!("{} minutes", TIMER_SNOOZE.as_secs() / 60);
                 let answer = format!("Snoozed for {name}.");
-                self.timers.push(Timer { end: Instant::now() + TIMER_SNOOZE, name, done });
+                self.timers.add(TIMER_SNOOZE, name, done);
                 Some(answer)
             }
             Order::ShutUp => {

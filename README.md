@@ -121,7 +121,7 @@ Home Assistant only recognizes the words of these. Everything else, it answers a
 | "Volume up", "turn the volume down by 20", "volume up to 60" | In percent, and by 10 without a number. For the player that plays, or else this display's media volume. |
 | "Set an alarm for 7:30", "… for half past six in the morning", "… for 10 minutes" | Needs the app Alarm of `examples/apps`, version 1.1 or newer. Without AM or PM it is whichever comes first, unless Settings, Display says 24 hours. |
 | "Stop the alarm", "snooze my alarm" | |
-| "Set a timer for an hour and a half", "set a countdown for 4 PM" | Rosebush's own timers. They are lost when it restarts. Timers with a name are Home Assistant's. |
+| "Set a timer for an hour and a half", "set a countdown for 4 PM" | Rosebush's own timers. They outlast a restart. One that ends while Rosebush is off rings as soon as it is back, if that is within 10 minutes. Timers with a name are Home Assistant's. |
 | "Stop the timer", "snooze the timer" | Stops the one that rings, or else the next one. Snoozing takes 5 minutes. |
 | "Shut up" | Stops an alarm or timer that rings. If none does, Rosebush answers and then mutes everything but alarms and timers, until you change a volume or say or tap "play". |
 
@@ -267,7 +267,7 @@ A Pi 3B+ has little memory for this. Add swap and `-j1`, or use a Pi 4 or 5.
 - `daemon/`: `rosebush`, everything with sound or a network port of its own: microphone, speaker, wake word,
   voice satellite with timers and media player (`daemon/src/voice/`),
   the Sendspin player (`daemon/src/sendspin.rs`), the media controls (`daemon/src/remote.rs`) and the pages for phones (`daemon/src/pages.rs`).
-  It runs without the display and keeps its settings in `daemon.json` beside `settings.json`. Sounds and wake words are in `assets/voice/`, with their licences.
+  It runs without the display and keeps its settings in `daemon.json` beside `settings.json`, and its timers in `timers.json`. Sounds and wake words are in `assets/voice/`, with their licences.
 - `daemon/src/apps/`: installs and runs apps. `src/apps.rs` shows them, `src/layout.rs` arranges their views, `src/embed.rs` runs their
   Slint files, `ui/toolkit.slint` is what those can import. `sdk/rosebush/`, `tools/pack/` and `examples/apps/`, all in Go, are for those who write apps.
 - `packaging/`: what makes the packages, for `.github/workflows/build.yml`.
