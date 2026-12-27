@@ -61,11 +61,16 @@ export component MainWindow inherits Window {
     property <bool> away: root.page != Setup.return-page || (Setup.return-app != "" && Apps.current.id != Setup.return-app) || Planner.open || Home.show-light-controls || Setup.open || Alerts.panel-open;
     property <bool> counting: Setup.return-after > 0 && root.away && !Apps.dialog.open && !Apps.video-plays && Voice.phase == "";
     changed counting => { root.idle-seconds = 0; }
-    function go-back() {
+    // Whatever covers the page.
+    public function close-panels() {
         if Planner.open { Planner.open = false; Planner.closed(); }
         Home.show-light-controls = false;
         Alerts.panel-open = false;
         Setup.open = false;
+        Apps.full-video = 0;
+    }
+    function go-back() {
+        root.close-panels();
         if Setup.return-app != "" {
             Apps.open(Setup.return-app);
         } else {

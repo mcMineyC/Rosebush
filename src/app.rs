@@ -1,5 +1,5 @@
 //! Connects the window to the settings, the notifications and Home Assistant.
-use crate::apps::Apps;
+use crate::apps::{APPS_PAGE, Apps};
 use crate::daemon::{Daemon, Message};
 use crate::files;
 use crate::embed::Look;
@@ -17,7 +17,7 @@ use crate::{
     clock, logging, theme,
 };
 use chrono::NaiveDate;
-use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoiceChoices, VoicePhase, VoiceState, Volumes};
+use rosebush_protocol::{CalendarView, Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, Screen, ServiceSettings, VERSION, VoiceChoices, VoicePhase, VoiceState, VolumeChange, Volumes};
 use serde_json::{Value, json};
 use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Global, Model as _, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
@@ -235,40 +235,20 @@ impl App {
         });
 
         on!(Player.on_request_play_pause() => |app, ui, ()| {
-            let playing = ui.global::<Player>().get_playing();
-            if app.plays_sendspin() {
-                return app.control_sendspin(ui, if playing { PlaybackCommand::Play } else { PlaybackCommand::Pause });
-            }
-            app.media(if playing { "media_play" } else { "media_pause" }, json!({}), |state| state["state"] = if playing { "playing" } else { "paused" }.into());
+            // The window shows the new state already.
+            app.control_player(ui, if ui.global::<Player>().get_playing() { PlaybackCommand::Play } else { PlaybackCommand::Pause });
         });
-        on!(Player.on_request_next() => |app, ui, ()| {
-            if app.plays_sendspin() {
-                return app.control_sendspin(ui, PlaybackCommand::Next);
-            }
-            app.media("media_next_track", json!({}), |_| {});
-        });
-        on!(Player.on_request_previous() => |app, ui, ()| {
-            if app.plays_sendspin() {
-                return app.control_sendspin(ui, PlaybackCommand::Previous);
-            }
-            app.media("media_previous_track", json!({}), |_| {});
-        });
+        on!(Player.on_request_next() => |app, ui, ()| app.control_player(ui, PlaybackCommand::Next));
+        on!(Player.on_request_previous() => |app, ui, ()| app.control_player(ui, PlaybackCommand::Previous));
         on!(Player.on_request_seek(position) => |app, ui, position: f32| {
-            if app.plays_sendspin() {
-                return app.control_sendspin(ui, PlaybackCommand::Seek(position));
-            }
-            app.media("media_seek", json!({"seek_position": position.round()}), |state| {
-                state["attributes"]["media_position"] = json!(position);
-                state["attributes"]["media_position_updated_at"] = clock::now().to_rfc3339().into();
-            });
+            app.control_player(ui, PlaybackCommand::Seek(position));
         });
         on!(Player.on_request_volume(volume) => |app, ui, volume: f32| {
             if app.plays_sendspin() {
                 ui.global::<Sounds>().set_media(volume);
                 return app.change_volumes(ui);
             }
-            let volume = f64::from(volume.round()) / 100.;
-            app.media("volume_set", json!({"volume_level": volume}), |state| state["attributes"]["volume_level"] = json!(volume));
+            app.set_media_volume(volume);
         });
 
         on!(Player.on_changed_setting() => |app, ui, ()| app.change_player(ui));
@@ -466,16 +446,19 @@ impl App {
                     self.refresh();
                 }
                 Message::Event(Event::Playback(state)) => self.show_playback(ui, state),
-                Message::Event(Event::Skip { forward }) => {
-                    let player = ui.global::<Player>();
-                    if !player.get_available() {
-                        self.banner("Nothing is playing", "There is no track to skip.");
-                    } else if forward {
-                        player.invoke_request_next();
+                Message::Event(Event::Control { command }) => {
+                    if !ui.global::<Player>().get_available() {
+                        self.banner("Nothing is playing", "There is no player to control.");
+                    } else if !self.plays_sendspin() {
+                        self.control_player(ui, command);
+                    } else if let Some(command) = { let playback = self.playback.borrow(); playback.accepted(command) } {
+                        self.control_sendspin(ui, command);
                     } else {
-                        player.invoke_request_previous();
+                        self.banner("The player cannot do that", "It did not change anything.");
                     }
                 }
+                Message::Event(Event::ChangeVolume { change }) => self.change_volume(ui, change),
+                Message::Event(Event::Open { screen }) => self.open(ui, screen),
                 Message::Event(Event::Cover { image }) => self.show_cover(ui, image),
                 Message::Event(Event::Voice(state)) => Self::show_conversation(ui, &state),
                 Message::Event(Event::Devices { microphones, speakers }) => {
@@ -678,6 +661,80 @@ impl App {
     fn control_sendspin(&self, ui: &MainWindow, command: PlaybackCommand) {
         if !self.request(&Request::Playback { command }) {
             self.show_player(ui, &self.view.borrow().media);
+        }
+    }
+
+    /// For the player on the screen, here or in Home Assistant.
+    fn control_player(self: &Rc<Self>, ui: &MainWindow, command: PlaybackCommand) {
+        if self.plays_sendspin() {
+            return self.control_sendspin(ui, command);
+        }
+        let playing = |state: &mut Value, playing: bool| state["state"] = if playing { "playing" } else { "paused" }.into();
+        match command {
+            PlaybackCommand::Play => self.media("media_play", json!({}), |state| playing(state, true)),
+            PlaybackCommand::Pause => self.media("media_pause", json!({}), |state| playing(state, false)),
+            PlaybackCommand::Stop => self.media("media_stop", json!({}), |_| {}),
+            PlaybackCommand::Next => self.media("media_next_track", json!({}), |_| {}),
+            PlaybackCommand::Previous => self.media("media_previous_track", json!({}), |_| {}),
+            PlaybackCommand::Seek(position) => self.media("media_seek", json!({"seek_position": position.round()}), |state| {
+                state["attributes"]["media_position"] = json!(position);
+                state["attributes"]["media_position_updated_at"] = clock::now().to_rfc3339().into();
+            }),
+            // Home Assistant's words are the same.
+            PlaybackCommand::Repeat(repeat) => self.media("repeat_set", json!({"repeat": repeat}), |state| state["attributes"]["repeat"] = json!(repeat)),
+            PlaybackCommand::Shuffle(on) => self.media("shuffle_set", json!({"shuffle": on}), |state| state["attributes"]["shuffle"] = json!(on)),
+        }
+    }
+
+    /// Of the player in Home Assistant, in percent.
+    fn set_media_volume(self: &Rc<Self>, volume: f32) {
+        let volume = f64::from(volume.round()) / 100.;
+        self.media("volume_set", json!({"volume_level": volume}), |state| state["attributes"]["volume_level"] = json!(volume));
+    }
+
+    /// Asked for by voice: whatever plays gets louder or quieter, or this display if nothing does.
+    fn change_volume(self: &Rc<Self>, ui: &MainWindow, change: VolumeChange) {
+        let home = self.view.borrow().media.clone();
+        let volume = if home.playing && !self.plays_sendspin() {
+            let volume = change.apply(home.volume.round() as u8);
+            self.set_media_volume(volume.into());
+            volume
+        } else {
+            let volume = change.apply(self.service.borrow().volumes.media);
+            ui.global::<Sounds>().set_media(volume.into());
+            self.change_volumes(ui);
+            volume
+        };
+        self.banner("Volume", &format!("{volume}%"));
+    }
+
+    /// Asked for by voice.
+    fn open(self: &Rc<Self>, ui: &MainWindow, screen: Screen) {
+        ui.invoke_close_panels();
+        match screen {
+            Screen::ForYou => ui.set_page(0),
+            Screen::Today => ui.set_page(1),
+            Screen::Media => ui.set_page(2),
+            Screen::HomeControl => ui.set_page(3),
+            Screen::Apps => {
+                self.apps.open("");
+                ui.set_page(APPS_PAGE);
+            }
+            Screen::App(app) => self.apps.open(&app),
+            Screen::Settings => ui.global::<Setup>().set_open(true),
+            Screen::Calendar(view) => {
+                self.change_calendar(|planner, _| {
+                    planner.open();
+                    if let Some(view) = view {
+                        planner.set_period(match view {
+                            CalendarView::Month => Period::Month,
+                            CalendarView::Week => Period::Week,
+                            CalendarView::Day => Period::Day,
+                        });
+                    }
+                });
+                ui.global::<Planner>().set_open(true);
+            }
         }
     }
 

@@ -10,7 +10,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Goes up when old and new programs no longer understand each other.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// The files that can be a notification sound.
 pub const SOUND_EXTENSIONS: [&str; 5] = ["mp3", "m4a", "wav", "flac", "ogg"];
@@ -55,8 +55,12 @@ pub enum Event {
     Settings(ServiceSettings),
     Voice(VoiceState),
     Playback(PlaybackState),
-    /// Someone asked by voice for the next track, or the previous one, of the player on the screen.
-    Skip { forward: bool },
+    /// Someone asked for this by voice, for the player on the screen.
+    Control { command: PlaybackCommand },
+    /// The same for the volume: of that player if it is what plays, or else of this display.
+    ChangeVolume { change: VolumeChange },
+    /// Someone asked by voice to see this.
+    Open { screen: Screen },
     /// The cover of what plays through Sendspin, as a JPEG or PNG file. Empty for none.
     Cover {
         #[serde(with = "base64_text")]
@@ -123,6 +127,47 @@ pub struct Volumes {
     /// Replies, announcements and timers.
     pub assistant: u8,
     pub notification: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VolumeChange {
+    /// In percent, as `By`.
+    To(u8),
+    By(i16),
+}
+
+impl VolumeChange {
+    pub fn apply(self, volume: u8) -> u8 {
+        match self {
+            Self::To(volume) => volume.min(100),
+            Self::By(amount) => (i16::from(volume) + amount).clamp(0, 100) as u8,
+        }
+    }
+}
+
+/// A place on the display.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Screen {
+    ForYou,
+    Today,
+    Media,
+    HomeControl,
+    Apps,
+    Settings,
+    /// Without a view, the one from last time.
+    Calendar(Option<CalendarView>),
+    /// By its id.
+    App(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CalendarView {
+    Month,
+    Week,
+    Day,
 }
 
 /// The Sendspin player, as someone can set it on the display.
@@ -205,6 +250,16 @@ impl PlaybackState {
     /// Whether a track is there, playing or paused.
     pub fn has_track(&self) -> bool {
         self.playing || !self.title.is_empty()
+    }
+
+    /// The command to send for this one, or `None` if the player cannot do it. One that cannot repeat all tracks may repeat one.
+    pub fn accepted(&self, command: PlaybackCommand) -> Option<PlaybackCommand> {
+        let accepts = |command: &PlaybackCommand| self.commands.iter().any(|name| name == command.name());
+        match command {
+            PlaybackCommand::Repeat(Repeat::All) => [command, PlaybackCommand::Repeat(Repeat::One)].into_iter().find(accepts),
+            PlaybackCommand::Repeat(_) | PlaybackCommand::Shuffle(_) => Some(command).filter(accepts),
+            _ => Some(command),
+        }
     }
 
     /// Seconds into the track at `now`, in milliseconds since 1970.
@@ -401,6 +456,15 @@ mod tests {
         }
         assert_eq!(to_line(&Request::Tap), "{\"type\":\"tap\"}\n");
         assert!(from_line::<Request>("{\"type\":\"unheard-of\"}").is_err());
+    }
+
+    #[test]
+    fn players_get_only_what_they_can_do() {
+        use PlaybackCommand::{Next, Repeat as Loop, Shuffle};
+        let state = PlaybackState { commands: vec!["repeat_one".into(), "shuffle".into()], ..Default::default() };
+        assert_eq!((state.accepted(Loop(Repeat::All)), state.accepted(Loop(Repeat::Off))), (Some(Loop(Repeat::One)), None));
+        assert_eq!((state.accepted(Shuffle(true)), state.accepted(Shuffle(false)), state.accepted(Next)), (Some(Shuffle(true)), None, Some(Next)));
+        assert_eq!((VolumeChange::By(-30).apply(20), VolumeChange::By(30).apply(90), VolumeChange::To(40).apply(90)), (0, 100, 40));
     }
 
     #[test]

@@ -329,13 +329,18 @@ def used(event):
         show()
 
 
+def new_alarm(hour, minute):
+    saved["last"] += 1
+    alarm = {"id": saved["last"], "hour": hour, "minute": minute, "days": [], "name": "", "on": True, "snooze": None, "since": time.time()}
+    saved["alarms"].append(alarm)
+    return alarm
+
+
 def add():
     global opened
     if chosen := app.pick_time(hour=7):
         with lock:
-            saved["last"] += 1
-            opened = saved["last"]
-            saved["alarms"].append({"id": opened, "hour": chosen[0], "minute": chosen[1], "days": [], "name": "", "on": True, "snooze": None, "since": time.time()})
+            opened = new_alarm(*chosen)["id"]
             save()
             show()
 
@@ -397,6 +402,54 @@ def commanded(event):
             tell_snoozed()
         else:
             tell("The alarm is off.")
+
+
+def answer(message):
+    try:
+        app.speak(message)
+    except rosebush.Refused as error:
+        print(f"Could not say this: {error}")
+        app.notify(message, tag="voice")
+
+
+@app.on("voice-command")
+def said(event):
+    """Rosebush's own commands. The manifest says "alarms", so they come here."""
+    if event["intent"] == "SetAlarm":
+        answer(set_alarm(event["slots"]["hour"], event["slots"]["minute"]))
+    elif end(ringing, snooze=event["intent"] == "SnoozeAlarm"):
+        # Whatever asked on the screen is answered.
+        app.close_dialog()
+        if event["intent"] == "SnoozeAlarm":
+            answer(f"Snoozed for {shown_minutes(saved['snooze'])}.")
+    elif event["intent"] == "StopAlarm" and stop_snoozed():
+        answer("The alarm is off.")
+    else:
+        answer("No alarm is ringing.")
+
+
+def set_alarm(hour, minute):
+    with lock:
+        same = (alarm for alarm in saved["alarms"] if (alarm["hour"], alarm["minute"], alarm["days"]) == (hour, minute, []))
+        if alarm := next(same, None):
+            # Saying it twice should not ring twice.
+            alarm.update(on=True, snooze=None, since=time.time())
+        else:
+            alarm = new_alarm(hour, minute)
+        save()
+        show()
+        return f"Alarm set for {shown_time(alarm)}, {day_name(due(alarm), time.time()).lower()}."
+
+
+def stop_snoozed():
+    with lock:
+        snoozed = [alarm for alarm in saved["alarms"] if alarm["snooze"]]
+        for alarm in snoozed:
+            alarm.update(snooze=None, since=time.time())
+        if snoozed:
+            save()
+            show()
+        return bool(snoozed)
 
 
 if not os.path.exists(os.path.join(rosebush.DATA, SOUND)):

@@ -108,9 +108,27 @@ working Assist pipeline with speech-to-text and text-to-speech.
 Settings, Voice also chooses which of Home Assistant's assistants (pipelines) answers this display. It is the same
 setting as "Assistant" on the ESPHome device's page.
 
-Say only "next" or "previous", with or without "song" or "track", to skip a track of the player shown on the Media page.
-Rosebush does this itself once Home Assistant has recognized the words, so do not expose this display's media players to Assist for it.
-Apps can take sentences of their own in the same way, if you allow them to. See [Voice commands](docs/apps.md#voice-commands).
+### Commands that Rosebush carries out itself
+
+Home Assistant only recognizes the words of these. Everything else, it answers as usual.
+
+| Say | |
+|---|---|
+| "Open the … page" | For you, today, media player, home control, settings, apps, calendar, or month, week or day calendar. "View" and "screen" work too, or nothing. |
+| "Open the alarm app" | Any app by its name. |
+| "Play", "pause the music", "next song", "previous track" | For the player shown on the Media page. So do not expose this display's media players to Assist for it. |
+| "Turn shuffle on", "turn loop off" | The same, if the player can do it. |
+| "Volume up", "turn the volume down by 20", "volume up to 60" | In percent, and by 10 without a number. For the player that plays, or else this display's media volume. |
+| "Set an alarm for 7:30", "… for half past six in the morning", "… for 10 minutes" | Needs the app Alarm of `examples/apps`, version 1.1 or newer. Without AM or PM it is whichever comes first, unless Settings, Display says 24 hours. |
+| "Stop the alarm", "snooze my alarm" | |
+| "Set a timer for an hour and a half", "set a countdown for 4 PM" | Rosebush's own timers. They are lost when it restarts. Timers with a name are Home Assistant's. |
+| "Stop the timer", "snooze the timer" | Stops the one that rings, or else the next one. Snoozing takes 5 minutes. |
+| "Shut up" | Stops an alarm or timer that rings. If none does, Rosebush answers and then mutes everything but alarms and timers, until you change a volume or say or tap "play". |
+
+- "Please", "the" and the like do not matter, and numbers can be digits or words.
+- While a timer rings, the wake word stops the sound for as long as you talk. It is hard to hear over loud ringing.
+- The sentences are in `daemon/src/commands.ini`, written like those of [Rhasspy](https://rhasspy.readthedocs.io/en/latest/training/#sentencesini).
+- Apps can take sentences of their own in the same way, if you allow them to. See [Voice commands](docs/apps.md#voice-commands).
 
 Wake words are detected on the device; sound goes to Home Assistant only after one, or after a tap.
 Replies, announcements, timers, follow-up questions and a media player work too. There is no echo

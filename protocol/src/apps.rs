@@ -95,6 +95,9 @@ pub struct Manifest {
     pub views: BTreeMap<String, SlintView>,
     #[serde(default)]
     pub display: Display,
+    /// It is an alarm clock, and carries out Rosebush's own voice commands for alarms.
+    #[serde(default)]
+    pub alarms: bool,
 }
 
 /// How the app's own screen starts. The person can still change it.
@@ -605,6 +608,9 @@ pub struct AppInfo {
     pub views: BTreeMap<String, SlintView>,
     #[serde(default)]
     pub display: Display,
+    /// It carries out the voice commands for alarms.
+    #[serde(default)]
+    pub alarms: bool,
 }
 
 /// What someone does to an app on the display.

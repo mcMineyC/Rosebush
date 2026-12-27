@@ -3,7 +3,8 @@ use super::package::tests::{pack, temporary};
 use super::*;
 use crate::settings::Settings;
 use rosebush_protocol::apps::drop_folder;
-use rosebush_protocol::{Event, Request, from_line};
+use crate::commands::Order;
+use rosebush_protocol::{Event, Request, Screen, from_line};
 
 const SDK: &str = include_str!("../../../sdk/python/rosebush.py");
 const PROGRAM: &str = r#"
@@ -220,13 +221,23 @@ app.run()
     assert_eq!(display.wait_for_view().text, "Line 2: \")\" is missing");
 
     // The sentences from before the mistake still count.
-    assert!(service.find_command("Turn on the light.", "").is_none());
-    let command = service.find_command("Hey Jarvis, please dim the desk to 40%.", "Hey Jarvis").unwrap();
+    assert!(service.find_command("Turn on the light.", "", false).is_none());
+    let Some(Found::App(command)) = service.find_command("Hey Jarvis, please dim the desk to 40%.", "Hey Jarvis", false) else { panic!("it is for the app") };
     service.tell_apps(command);
     assert_eq!(display.wait_for_view().text, "Dim: dim desk to 40 percent {'lamp': 'desk', 'level': 40}");
 
+    // Rosebush knows the app by its name, and has commands of its own.
+    let own = |text| match service.find_command(text, "", false) {
+        Some(Found::Rosebush(command)) => service.read_command(&command),
+        _ => None,
+    };
+    assert_eq!(own("open the test app"), Some(Order::Open(Screen::App("dev.example.test".into()))));
+    assert_eq!(own("open the other app"), None);
+    assert!(service.find_command("open the test app", "", true).is_none(), "apps only");
+    assert_eq!(service.alarm_app(), None);
+
     display.command(AppCommand::Stop);
-    until("the sentences go with the app", || service.find_command("dim desk to 40", "").is_none());
+    until("the sentences go with the app", || service.find_command("dim desk to 40", "", false).is_none());
     service.stop_apps();
     fs::remove_dir_all(folder).unwrap();
 }

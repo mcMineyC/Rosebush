@@ -7,15 +7,18 @@ mod proto;
 mod wake;
 
 use crate::Service;
-use crate::apps::Sounding;
+use crate::apps::{Found, Message as AppMessage, Sounding};
+use crate::commands::Order;
+use crate::sentences::Command;
 use crate::film::FilmSound;
 use crate::remote::OwnMusic;
+use crate::service::{percent, share};
 use api::{Connection, kind};
 use audio::{Block, Microphone};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
 use proto::{Message, Writer};
 use rosebush_protocol::apps::{Entity, EntityKind};
-use rosebush_protocol::{PlaybackCommand, PlaybackState, VoiceChoices, VoicePhase, VoiceState};
+use rosebush_protocol::{Event as ScreenEvent, PlaybackCommand, PlaybackState, VoiceChoices, VoicePhase, VoiceState, VolumeChange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -45,6 +48,7 @@ const OPENING_LIMIT: Duration = Duration::from_secs(3);
 const RELIST_DELAY: Duration = Duration::from_secs(2);
 const NOTE_TIME: Duration = Duration::from_secs(12);
 const RINGS: usize = 20;
+const TIMER_SNOOZE: Duration = Duration::from_secs(5 * 60);
 const MAX_SOUND_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -164,8 +168,11 @@ pub enum Event {
     PlayAppSound(AppSound),
     StopAppSound(u64),
     PlayFilm(FilmSound),
-    /// Speaks for an app: address and text.
+    /// Speaks for an app, or answers one of Rosebush's own commands: address and text.
     Say(String, String),
+    /// An answer that has no sound: the text, and why.
+    Unsaid(String, String),
+    EndSilence,
     /// An app wants to hear one sentence.
     Dictate(Sender<Dictated>),
     Entities(Vec<AppEntity>),
@@ -282,6 +289,10 @@ impl Satellite {
         let _ = self.events.send(Event::Say(address, text));
     }
 
+    pub fn end_silence(&self) {
+        let _ = self.events.send(Event::EndSilence);
+    }
+
     pub fn dictate(&self, listener: Sender<Dictated>) {
         let _ = self.events.send(Event::Dictate(listener));
     }
@@ -340,6 +351,15 @@ fn announce(settings: &VoiceSettings) -> Result<ServiceDaemon, mdns_sd::Error> {
     Ok(daemon)
 }
 
+/// Someone set it by voice, without Home Assistant.
+struct Timer {
+    end: Instant,
+    /// Such as "10 minutes".
+    name: String,
+    /// What the screen says when it rings.
+    done: String,
+}
+
 struct Engine {
     service: Arc<Service>,
     settings: VoiceSettings,
@@ -392,6 +412,13 @@ struct Engine {
     sendspin: PlaybackState,
     /// Silences the music only.
     muted: bool,
+    /// Silences everything but alarms and timers, after "shut up".
+    silent: bool,
+    /// As soon as the answer to that is over.
+    silent_soon: bool,
+    timers: Vec<Timer>,
+    /// What the ringing timer says, while someone talks. It rings on after that unless they stop it.
+    interrupted: Option<String>,
     /// The notification sound plays.
     chiming: bool,
     heard: String,
@@ -440,6 +467,10 @@ impl Engine {
             media_title: String::new(),
             sendspin: PlaybackState::default(),
             muted: false,
+            silent: false,
+            silent_soon: false,
+            timers: Vec::new(),
+            interrupted: None,
             chiming: false,
             heard: String::new(),
             reply: String::new(),
@@ -526,6 +557,9 @@ impl Engine {
             Event::Tapped => self.tapped(),
             Event::EndOfSpeech => self.end_speech(),
             Event::Music(command) => {
+                if command == PlaybackCommand::Play {
+                    self.end_silence();
+                }
                 self.control_music(command);
                 self.update_media();
             }
@@ -556,6 +590,14 @@ impl Engine {
                 self.speak(&[address], text);
             }
             Event::Say(..) => {}
+            Event::Unsaid(text, error) => {
+                log::warn!("Could not say \"{text}\": {error}");
+                self.set_note(text);
+                if self.silent_soon && self.phase == Phase::Idle {
+                    self.silence();
+                }
+            }
+            Event::EndSilence => self.end_silence(),
             // Dropping it tells the app that this did not work.
             Event::Dictate(listener) if self.phase == Phase::Idle && !self.settings.microphone_muted => self.dictate(listener),
             Event::Dictate(_) => {}
@@ -571,6 +613,9 @@ impl Engine {
             Event::HomeAssistant(address) => self.home_assistant = address,
             Event::Playback(playback) => self.show_playback(playback),
             Event::Volumes(voice, media) => {
+                if (voice, media) != (self.settings.volume, self.settings.media_volume) {
+                    self.end_silence();
+                }
                 // Whoever changes the volume of the music wants to hear it.
                 self.muted &= media == self.settings.media_volume;
                 (self.settings.volume, self.settings.media_volume) = (voice, media);
@@ -578,7 +623,7 @@ impl Engine {
                 self.broadcast_media();
             }
             // It would disturb a conversation, and the microphone would hear it.
-            Event::Chime(file, volume) if self.phase == Phase::Idle && !self.chiming => {
+            Event::Chime(file, volume) if self.phase == Phase::Idle && !self.chiming && !self.silent => {
                 match self.speaker().and_then(|speaker| speaker.play_chime(file, volume)) {
                     Ok(()) => {
                         self.chiming = true;
@@ -616,6 +661,14 @@ impl Engine {
             }
             _ => {}
         }
+        // One at a time.
+        if self.phase != Phase::Ringing
+            && self.interrupted.is_none()
+            && let Some(index) = self.timers.iter().position(|timer| Instant::now() >= timer.end)
+        {
+            let timer = self.timers.remove(index);
+            self.ring(timer.done);
+        }
         if !self.note.is_empty() && self.note_since.elapsed() > NOTE_TIME {
             self.set_note(String::new());
         }
@@ -648,6 +701,8 @@ impl Engine {
         log::debug!("Voice: {phase:?}");
         self.phase = phase;
         self.since = Instant::now();
+        // Timers are loud even after "shut up".
+        self.apply_volumes();
         self.duck();
         self.show();
         self.update_media();
@@ -764,6 +819,11 @@ impl Engine {
         }
         self.set_phase(Phase::Idle);
         self.update_microphone();
+        if let Some(done) = self.interrupted.take() {
+            self.ring(done);
+        } else if self.silent_soon {
+            self.silence();
+        }
     }
 
     fn finish_speaking(&mut self) {
@@ -813,13 +873,18 @@ impl Engine {
                     self.go_idle();
                 }
             }
-            Phase::Idle => {
+            // While a timer rings, someone may want to stop it.
+            Phase::Idle | Phase::Ringing => {
                 if let Some(listener) = &mut self.listener
                     && listener.hears(block)
                 {
                     let phrase = listener.word.phrase;
                     listener.reset();
                     log::info!("Heard the wake word");
+                    if self.phase == Phase::Ringing {
+                        self.stop_sound();
+                        self.interrupted = Some(self.reply.clone());
+                    }
                     self.begin(phrase);
                 }
             }
@@ -887,7 +952,10 @@ impl Engine {
                 let data: Vec<_> = message.all(2).filter_map(Message::parse).map(|pair| (pair.string(1), pair.string(2))).collect();
                 self.run_event(message.uint(1), &data);
             }
-            kind::VOICE_TIMER if message.uint(1) == 3 => self.ring(&message.string(3)),
+            kind::VOICE_TIMER if message.uint(1) == 3 => {
+                let name = message.string(3);
+                self.ring(if name.is_empty() { "Your timer is done".into() } else { format!("Your {name} timer is done") });
+            }
             kind::ANNOUNCE_REQUEST => {
                 let (sound, text, before) = (message.string(1), message.string(2), message.string(3));
                 self.speak(&[before, sound], text);
@@ -927,21 +995,9 @@ impl Engine {
             // The end of speech recognition.
             4 => {
                 self.heard = get("text");
-                if !self.answering
-                    && let Some(command) = skip_command(&self.heard)
-                    && self.skip(command)
-                {
-                    // Before Home Assistant tries to make sense of it.
-                    self.abort_run();
-                    return self.go_idle();
-                }
-                if !self.answering
-                    && let Some(command) = self.service.find_command(&self.heard, self.phrase)
-                {
-                    self.abort_run();
-                    self.go_idle();
-                    // Only now, because an app cannot speak during a conversation.
-                    return self.service.tell_apps(command);
+                // Before Home Assistant tries to make sense of it.
+                if !self.answering && self.obey() {
+                    return;
                 }
                 if self.phase == Phase::Listening { self.set_phase(Phase::Thinking) } else { self.show() }
             }
@@ -974,6 +1030,113 @@ impl Engine {
             }
             _ => {}
         }
+    }
+
+    // Voice commands
+
+    /// Carries out what was just heard if it is a command for Rosebush or an app. Otherwise returns false, and Home Assistant answers.
+    fn obey(&mut self) -> bool {
+        let heard = self.heard.clone();
+        // What Rosebush cannot do now may still be for an app.
+        [false, true].into_iter().any(|apps_only| match self.service.find_command(&heard, self.phrase, apps_only) {
+            Some(Found::Rosebush(command)) => self.service.read_command(&command).is_some_and(|order| self.carry_out(order)),
+            Some(Found::App(message)) => {
+                self.end_run();
+                // Only now, because an app cannot speak during a conversation.
+                self.service.tell_apps(message);
+                true
+            }
+            None => false,
+        })
+    }
+
+    fn end_run(&mut self) {
+        self.abort_run();
+        self.go_idle();
+    }
+
+    /// Returns false if there is nothing here that could do it. Then the conversation goes on.
+    fn carry_out(&mut self, order: Order) -> bool {
+        let answer = match order {
+            Order::Open(screen) => {
+                if !self.service.ask_display(&ScreenEvent::Open { screen }) {
+                    return false;
+                }
+                None
+            }
+            Order::Playback(command) => {
+                if !self.steer(command) {
+                    return false;
+                }
+                None
+            }
+            Order::Volume(change) => {
+                self.change_volume(change);
+                None
+            }
+            Order::Alarm(intent, slots) => {
+                let Some(app) = self.service.alarm_app() else {
+                    log::info!("There is no app for alarms");
+                    return false;
+                };
+                let command = Command { intent: intent.into(), text: self.heard.clone(), heard: self.heard.clone(), slots };
+                self.end_run();
+                // The app answers, because it knows whether that worked.
+                self.service.tell_apps(AppMessage::Spoken(app, command));
+                return true;
+            }
+            Order::SetTimer { length, name } => {
+                let answer = format!("Timer set for {name}.");
+                self.timers.push(Timer { end: Instant::now() + length, done: format!("Your timer for {name} is done"), name });
+                Some(answer)
+            }
+            Order::StopTimer => {
+                if self.interrupted.take().is_some() {
+                    None
+                } else {
+                    // One of Home Assistant's, perhaps.
+                    let Some(next) = (0..self.timers.len()).min_by_key(|index| self.timers[*index].end) else { return false };
+                    Some(format!("Stopped the timer for {}.", self.timers.remove(next).name))
+                }
+            }
+            Order::SnoozeTimer => {
+                let Some(done) = self.interrupted.take() else { return false };
+                let name = format!("{} minutes", TIMER_SNOOZE.as_secs() / 60);
+                let answer = format!("Snoozed for {name}.");
+                self.timers.push(Timer { end: Instant::now() + TIMER_SNOOZE, name, done });
+                Some(answer)
+            }
+            Order::ShutUp => {
+                let timer = self.interrupted.take().is_some();
+                if self.service.alarm_rings() {
+                    return self.carry_out(Order::Alarm("StopAlarm", Default::default()));
+                }
+                if timer {
+                    None
+                } else {
+                    self.end_run();
+                    self.silent_soon = true;
+                    self.answer("Okay, I'll be quiet.".into());
+                    return true;
+                }
+            }
+        };
+        self.end_run();
+        if let Some(answer) = answer {
+            self.answer(answer);
+        }
+        true
+    }
+
+    /// Says this with the voice of the assistant, as soon as Home Assistant has made the sound. Without one, the screen shows it.
+    fn answer(&self, text: String) {
+        let (events, service) = (self.events.clone(), self.service.clone());
+        thread::spawn(move || {
+            let _ = events.send(match service.speech(&text) {
+                Ok(address) => Event::Say(address, text),
+                Err(error) => Event::Unsaid(text, error),
+            });
+        });
     }
 
     fn device_info(&self) -> Writer {
@@ -1058,12 +1221,15 @@ impl Engine {
         }
     }
 
-    fn ring(&mut self, name: &str) {
+    fn ring(&mut self, done: String) {
         log::info!("A timer has finished");
         self.abort_run();
         self.stop_sound();
         self.heard.clear();
-        self.reply = if name.is_empty() { "Your timer is done".into() } else { format!("Your {name} timer is done") };
+        self.reply = done;
+        if let Some(listener) = &mut self.listener {
+            listener.reset();
+        }
         if let Err(error) = self.speaker().and_then(|speaker| speaker.say_repeatedly(TIMER_SOUND.to_vec(), RINGS)) {
             log::error!("{error}");
         }
@@ -1129,6 +1295,7 @@ impl Engine {
             }
         }
         if message.bool(4) {
+            self.end_silence();
             self.settings.media_volume = message.float(5).clamp(0., 1.);
             self.muted = false;
             self.apply_volumes();
@@ -1136,10 +1303,16 @@ impl Engine {
         }
         if message.bool(2) {
             match message.uint(3) {
-                0 => self.control_music(PlaybackCommand::Play),
+                0 => {
+                    self.end_silence();
+                    self.control_music(PlaybackCommand::Play);
+                }
                 1 => self.control_music(PlaybackCommand::Pause),
                 2 => self.control_music(PlaybackCommand::Stop),
                 command @ (3 | 4) => {
+                    if command == 4 {
+                        self.end_silence();
+                    }
                     self.muted = command == 3;
                     self.service.mute_player(self.muted);
                     self.apply_volumes();
@@ -1243,26 +1416,64 @@ impl Engine {
         }
     }
 
-    /// Skips a track of whatever plays, here or in Home Assistant. Returns false if Home Assistant has to answer.
-    fn skip(&self, command: PlaybackCommand) -> bool {
-        // A sound that Home Assistant plays here by its address has no tracks.
+    /// Controls whatever plays, here or in Home Assistant. Returns false if somebody else has to answer.
+    fn steer(&mut self, command: PlaybackCommand) -> bool {
+        // A sound that Home Assistant or an app plays here has no tracks.
         if self.media_playing {
-            return false;
+            if !matches!(command, PlaybackCommand::Play | PlaybackCommand::Pause) {
+                return false;
+            }
+            self.control_music(command);
+        } else if self.sendspin.playing || !self.service.ask_display(&ScreenEvent::Control { command }) {
+            if !self.sendspin.has_track() {
+                return false;
+            }
+            match self.sendspin.accepted(command) {
+                Some(command) => self.service.control_playback(command),
+                None => self.set_note("The player cannot do that.".into()),
+            }
         }
-        log::info!("Asked by voice for the {} track", command.name());
-        if !self.sendspin.playing && self.service.skip_on_display(command == PlaybackCommand::Next) {
-            return true;
+        if command == PlaybackCommand::Play {
+            self.end_silence();
         }
-        if self.sendspin.has_track() {
-            self.service.control_playback(command);
+        true
+    }
+
+    fn change_volume(&mut self, change: VolumeChange) {
+        self.end_silence();
+        // Only the display knows whether another player is what someone hears.
+        if self.media_playing || !self.service.ask_display(&ScreenEvent::ChangeVolume { change }) {
+            self.settings.media_volume = share(change.apply(percent(self.settings.media_volume)));
+            self.apply_volumes();
+            self.save_settings();
+            self.broadcast_media();
         }
-        self.sendspin.has_track()
+    }
+
+    /// Mutes everything but alarms and timers.
+    fn silence(&mut self) {
+        log::info!("Silent until someone changes the volume or plays something");
+        (self.silent_soon, self.silent, self.muted) = (false, true, true);
+        self.service.mute_player(true);
+        self.apply_volumes();
+        self.broadcast_media();
+    }
+
+    fn end_silence(&mut self) {
+        self.silent_soon = false;
+        if std::mem::take(&mut self.silent) {
+            self.muted = false;
+            self.service.mute_player(false);
+            self.apply_volumes();
+            self.broadcast_media();
+        }
     }
 
     fn apply_volumes(&mut self) {
         let music = if self.muted { 0. } else { self.settings.media_volume };
+        let voice = if self.silent && self.phase != Phase::Ringing { 0. } else { self.settings.volume };
         if let Some(speaker) = &mut self.speaker {
-            speaker.set_volumes(self.settings.volume, music);
+            speaker.set_volumes(voice, music);
         }
     }
 
@@ -1299,7 +1510,11 @@ impl Engine {
             }
         }
         if old.muted != self.sendspin.muted {
-            self.muted = self.sendspin.muted;
+            // A player that comes or goes does not mean that someone wants to hear it.
+            if !self.sendspin.muted && old.server == self.sendspin.server {
+                self.silent = false;
+            }
+            self.muted = self.sendspin.muted || self.silent;
             self.apply_volumes();
             self.broadcast_media();
         }
@@ -1366,30 +1581,6 @@ impl Engine {
             Phase::Ringing => VoicePhase::Ringing,
         };
         self.service.show_voice(VoiceState { phase, heard: self.heard.clone(), reply: self.reply.clone(), note: self.note.clone(), connected: !self.subscribers.is_empty() });
-    }
-}
-
-/// Whether this is nothing but a request to skip a track. Handled here, so that the player need not be exposed to
-/// Assist, where it would take up room in the context of a language model. Longer sentences are for Home Assistant.
-fn skip_command(text: &str) -> Option<PlaybackCommand> {
-    let text = text.to_lowercase();
-    let mut words: Vec<_> = text.split(|character: char| !character.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
-    // The recording can still contain the end of the wake word.
-    if words.starts_with(&["hey", "jarvis"]) {
-        words.drain(..2);
-    } else if words.starts_with(&["jarvis"]) {
-        words.remove(0);
-    }
-    if words.last() == Some(&"please") {
-        words.pop();
-    }
-    if words.len() > 1 && matches!(words.last(), Some(&("song" | "track"))) {
-        words.pop();
-    }
-    match words[..] {
-        ["next"] => Some(PlaybackCommand::Next),
-        ["previous"] => Some(PlaybackCommand::Previous),
-        _ => None,
     }
 }
 
@@ -1494,21 +1685,7 @@ pub fn fetch(address: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{skip_command, sources};
-    use rosebush_protocol::PlaybackCommand::{Next, Previous};
-
-    #[test]
-    fn only_a_bare_next_or_previous_skips() {
-        for text in ["next", "Next.", " Hey Jarvis, next!", "Next, please.", "Next song.", "Jarvis, next track, please."] {
-            assert_eq!(skip_command(text), Some(Next), "{text}");
-        }
-        for text in ["Previous.", "hey jarvis previous", "Previous track."] {
-            assert_eq!(skip_command(text), Some(Previous), "{text}");
-        }
-        for text in ["", "Hey Jarvis.", "song", "What is next?", "Next alarm", "What was the previous song?"] {
-            assert_eq!(skip_command(text), None, "{text}");
-        }
-    }
+    use super::sources;
 
     #[test]
     fn home_assistant_sounds_come_from_the_address_that_works_here() {

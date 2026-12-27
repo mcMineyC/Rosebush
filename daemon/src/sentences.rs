@@ -1,4 +1,4 @@
-//! The voice commands of apps, written like Rhasspy's `sentences.ini`. Each sentence becomes a graph, and what someone
+//! Voice commands, Rosebush's own and those of apps, written like Rhasspy's `sentences.ini`. Each sentence becomes a graph, and what someone
 //! said is the cheapest way through it. `docs/apps.md` explains the syntax to the people who write apps.
 use rosebush_protocol::apps::Strip;
 use serde_json::{Map, Value};
@@ -62,7 +62,8 @@ fn words(text: &str) -> Vec<Word> {
     found
 }
 
-fn plain(text: &str) -> Vec<String> {
+/// Only the words, as they are compared.
+pub fn plain(text: &str) -> Vec<String> {
     words(text).into_iter().map(|word| word.text).collect()
 }
 
@@ -572,7 +573,7 @@ impl Sentence {
     }
 }
 
-/// All voice commands of one app.
+/// All voice commands of one app, or Rosebush's own.
 pub struct Commands {
     sentences: Vec<Sentence>,
     strip: Vec<Vec<String>>,

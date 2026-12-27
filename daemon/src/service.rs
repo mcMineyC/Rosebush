@@ -1,5 +1,7 @@
 //! Holds the parts together and serves the displays that connect to the socket.
-use crate::apps::{Apps, Message};
+use crate::apps::{self, Apps, Found, Message};
+use crate::commands::{self, Order};
+use crate::sentences;
 use crate::film;
 use crate::settings::Settings;
 use crate::sendspin::{self, Sendspin};
@@ -7,7 +9,7 @@ use crate::pages::{Content, Page, Pages, Plan, Sent};
 use crate::voice::{self, AppEntity, AppSound, Dictated, Satellite, Speaker};
 use crate::{logging, relocate};
 use crate::remote::{self, Music, OwnMusic};
-use rosebush_protocol::apps::{AppInfo, DialogRequest, Node};
+use rosebush_protocol::apps::{AppInfo, AppStatus, DialogRequest, Node};
 use rosebush_protocol::{Event, PlaybackCommand, PlaybackState, PlayerChoices, Request, ServiceSettings, VERSION, VoicePhase, VoiceState, Volumes, WakeWord, SOUND_EXTENSIONS, film_socket_path, from_line, socket_path, to_line, write_private};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -260,7 +262,12 @@ impl Service {
                 self.change_settings(|settings| settings.notification_sound.clear());
                 self.chime();
             }
-            Request::Playback { command } => self.control_playback(command),
+            Request::Playback { command } => {
+                if command == PlaybackCommand::Play {
+                    self.end_silence();
+                }
+                self.control_playback(command);
+            }
             Request::App { app, command } => self.apps.tell(Message::Command(app, command)),
             Request::MoveData { folder } => {
                 let service = self.clone();
@@ -587,11 +594,15 @@ impl Service {
         }
     }
 
-    /// Skips a track of the player on the screen, which only the display knows. Returns false without a display.
-    pub(crate) fn skip_on_display(&self, forward: bool) -> bool {
-        let mut displays = self.displays.lock().unwrap();
-        displays.send(&Event::Skip { forward });
-        !displays.connected.is_empty()
+    /// Has one display do this, because two would do it twice. Returns false without any.
+    pub(crate) fn ask_display(&self, event: &Event) -> bool {
+        let line = to_line(event);
+        self.displays.lock().unwrap().connected.iter().rev().any(|(_, display)| display.try_send(line.clone()).is_ok())
+    }
+
+    /// Someone wants to hear something again after "shut up".
+    pub(crate) fn end_silence(&self) {
+        self.tell_satellite(Satellite::end_silence);
     }
 
     /// For whatever plays here: a sound from Home Assistant first, then Sendspin.
@@ -780,9 +791,30 @@ impl Service {
         self.apps.tell(Message::Entity(key, value));
     }
 
-    /// What to tell the apps if this is a voice command for one of them.
-    pub(crate) fn find_command(&self, text: &str, phrase: &str) -> Option<Message> {
-        self.apps.find_command(text, phrase)
+    /// Whose voice command this is, if it is one.
+    pub(crate) fn find_command(&self, text: &str, phrase: &str, apps_only: bool) -> Option<Found> {
+        self.apps.find_command(text, phrase, apps_only)
+    }
+
+    /// What one of Rosebush's own voice commands means now.
+    pub(crate) fn read_command(&self, command: &sentences::Command) -> Option<Order> {
+        commands::read(command, &chrono::Local::now(), apps::read_format(&self.folder).unwrap_or_default().use_24_hour)
+    }
+
+    /// The app that has the alarms, while it runs.
+    pub(crate) fn alarm_app(&self) -> Option<String> {
+        self.displays.lock().unwrap().apps.iter().find(|app| app.alarms && app.status == AppStatus::Running).map(|app| app.id.clone())
+    }
+
+    /// An alarm is on the screen for as long as it rings.
+    pub(crate) fn alarm_rings(&self) -> bool {
+        let app = self.alarm_app();
+        self.displays.lock().unwrap().dialogs.iter().any(|(owner, dialog)| dialog.alert && Some(owner) == app.as_ref())
+    }
+
+    /// The address of a sound in which the assistant says this.
+    pub(crate) fn speech(&self, text: &str) -> std::result::Result<String, String> {
+        apps::speech(&self.folder, text)
     }
 
     pub(crate) fn tell_apps(&self, message: Message) {
@@ -862,7 +894,7 @@ impl Service {
     }
 }
 
-fn share(percent: u8) -> f32 {
+pub(crate) fn share(percent: u8) -> f32 {
     f32::from(percent.min(100)) / 100.
 }
 

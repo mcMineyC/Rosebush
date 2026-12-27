@@ -12,7 +12,7 @@ mod service;
 mod mock;
 use driver::{Step, act, after, play, shot, tap, to_the_end, until};
 use helper::Helper;
-use rosebud::{Voice, settings::Settings};
+use rosebud::{Planner, Setup, Voice, settings::Settings};
 use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString};
 use std::process::Command;
@@ -87,6 +87,21 @@ fn main() {
     let idle = || until("idle", |ui| ui.global::<Voice>().get_phase() == "");
     let talk = || act(|ui| tap(ui, TALK.0, TALK.1));
 
+    // Says something that never gets further in Home Assistant than its recognition.
+    let command = |line: &'static str| -> Vec<Step> {
+        vec![
+            act(|ui| ui.global::<Voice>().invoke_tapped()),
+            phase("listening"),
+            expect("a conversation", json!({"event": "start"})),
+            send(line),
+            expect("the request is cancelled", json!({"event": "stop", "aborted": true})),
+            send("end"),
+        ]
+    };
+    let calls = |what: &'static str, name: &'static str, data: Value| {
+        let home = home.clone();
+        until(what, move |_| home.take_calls().contains(&(name.into(), data.clone())))
+    };
     let paired = home.clone();
     let mac = settings.voice.mac.clone();
     let mut steps: Vec<Step> = vec![
@@ -193,6 +208,86 @@ fn main() {
         },
         idle(),
         send("end"),
+    ];
+    // Rosebush's own commands. Screens first.
+    for (line, page) in [("hear Open the media player.", 2), ("hear open home control screen", 3), ("hear open today", 1), ("hear open the apps page", 4), ("hear open for you", 0)] {
+        steps.extend(command(line));
+        steps.extend([until("the page", move |ui| ui.get_page() == page), idle()]);
+    }
+    steps.extend(command("hear Open the week calendar view."));
+    steps.extend([until("the week", |ui| ui.global::<Planner>().get_open() && ui.global::<Planner>().get_period() == 1), idle(), shot("voice-14-week")]);
+    steps.extend(command("hear open settings"));
+    steps.extend([until("settings instead", |ui| ui.global::<Setup>().get_open() && !ui.global::<Planner>().get_open()), idle()]);
+    steps.extend(command("hear open for you"));
+    steps.extend([until("the first page", |ui| !ui.global::<Setup>().get_open() && ui.get_page() == 0), idle()]);
+    // The player in Home Assistant.
+    steps.extend(command("hear Turn shuffle on."));
+    steps.push(calls("shuffle", "media_player.shuffle_set", json!({"entity_id": ["media_player.den"], "shuffle": true})));
+    steps.extend(command("hear turn loop on"));
+    steps.push(calls("repeat", "media_player.repeat_set", json!({"entity_id": ["media_player.den"], "repeat": "all"})));
+    steps.extend(command("hear pause the music"));
+    steps.push(calls("pause", "media_player.media_pause", json!({"entity_id": ["media_player.den"]})));
+    steps.extend(command("hear play"));
+    steps.push(calls("play", "media_player.media_play", json!({"entity_id": ["media_player.den"]})));
+    // A timer. The wake word gets through while it rings.
+    steps.extend(command("hear Set a timer for four seconds."));
+    steps.extend([
+        phase("speaking"),
+        act(|ui| assert_eq!(ui.global::<Voice>().get_reply(), "Timer set for 4 seconds.")),
+        phase("ringing"),
+        act(|ui| assert_eq!(ui.global::<Voice>().get_reply(), "Your timer for 4 seconds is done")),
+        after(500, |_| speak("Okay Nabu.")),
+        expect("the wake word", json!({"event": "start", "phrase": "Okay Nabu"})),
+        phase("listening"),
+        send("misheard"),
+        phase("ringing"),
+        act(|ui| assert_eq!(ui.global::<Voice>().get_reply(), "Your timer for 4 seconds is done", "it rings on")),
+        after(1500, |_| speak("Okay Nabu.")),
+        expect("the wake word", json!({"event": "start", "phrase": "Okay Nabu"})),
+        send("hear Stop the timer."),
+        expect("the request is cancelled", json!({"event": "stop", "aborted": true})),
+        idle(),
+        send("end"),
+        after(1000, |ui| assert_eq!(ui.global::<Voice>().get_phase(), "", "it does not ring again")),
+    ]);
+    // One that still runs is dropped. Without any, Home Assistant is asked.
+    steps.extend(command("hear set a countdown for an hour and a half"));
+    steps.extend([phase("speaking"), idle()]);
+    steps.extend(command("hear stop my timer"));
+    steps.extend([until("which one", |ui| ui.global::<Voice>().get_reply() == "Stopped the timer for 1 hour and 30 minutes."), idle()]);
+    steps.extend([
+        act(|ui| ui.global::<Voice>().invoke_tapped()),
+        phase("listening"),
+        expect("a conversation", json!({"event": "start"})),
+        send("hear stop my timer"),
+        phase("thinking"),
+        send("end"),
+        idle(),
+    ]);
+    // Silence after the answer. A timer is loud all the same.
+    steps.extend(command("hear Shut up!"));
+    steps.extend([phase("speaking"), idle(), expect("muted", json!({"event": "media", "muted": true}))]);
+    steps.extend(command("hear set a timer for 1 second"));
+    steps.extend([phase("ringing"), send("record 2"), {
+        let client = client.clone();
+        until("the timer is heard", move |_| client.seen.lock().unwrap().iter().any(|report| report["event"] == "recorded" && report["loudness"].as_i64() > Some(200)))
+    }]);
+    steps.extend([act(|ui| ui.global::<Voice>().invoke_tapped()), idle(), send("announce Quiet"), phase("speaking"), send("record"), {
+        let client = client.clone();
+        until("an announcement is not", move |_| client.seen.lock().unwrap().iter().any(|report| report["event"] == "recorded" && report["loudness"] == 0))
+    }, idle()]);
+    // The sound comes back before the request is cancelled.
+    steps.extend([
+        act(|ui| ui.global::<Voice>().invoke_tapped()),
+        phase("listening"),
+        expect("a conversation", json!({"event": "start"})),
+        send("hear volume up"),
+        expect("not muted", json!({"event": "media", "muted": false})),
+        expect("the request is cancelled", json!({"event": "stop", "aborted": true})),
+        send("end"),
+        idle(),
+    ]);
+    steps.extend(vec![
         // Nothing understood.
         talk(),
         expect("tap", json!({"event": "start"})),
@@ -271,7 +366,7 @@ fn main() {
             ui.global::<Voice>().invoke_changed_setting();
         }),
         act(|_| assert!(std::net::TcpStream::connect(("127.0.0.1", PORT)).is_ok(), "on again")),
-    ];
+    ]);
     // One tap adds the display to Home Assistant, key included.
     let key = settings.voice.key.clone();
     steps.extend([

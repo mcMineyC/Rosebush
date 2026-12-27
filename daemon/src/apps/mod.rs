@@ -3,15 +3,15 @@
 mod home;
 mod package;
 mod process;
-mod sentences;
 
 use crate::Service;
+use crate::commands;
+use crate::sentences::{self, Commands};
 use crate::pages::{Content, Page, Plan, Sent};
 use crate::voice::{self, AppEntity, AppSound};
 use home::{Access, Watch};
 use package::Folders;
 use process::{Process, Surroundings};
-use sentences::Commands;
 use rosebush_protocol::apps::{API, AppCommand, AppEvent, AppInfo, AppRequest, AppStatus, Control, DialogRequest, Entity, EntityKind, Format, Kind, MAIN_VIEW, Manifest, Node, PageFile, PageRequest, Permission, PlayingState, SETTINGS_VIEW, Track, is_video_address, socket_path};
 use rosebush_protocol::{PlaybackCommand, PlaybackState, Volumes, to_line, write_private};
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+/// Takes the place of an app's id for Rosebush's own voice commands. It comes before all of those.
+const ROSEBUSH: &str = "";
 /// Views go to the display this often at most.
 const TICK: Duration = Duration::from_millis(50);
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -45,6 +47,12 @@ const MAX_CODE: usize = 600;
 const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// How long a browser waits for an app.
 const ANSWER_LIMIT: Duration = Duration::from_secs(60);
+
+/// Who a voice command is for. That one gets it with the message.
+pub enum Found {
+    Rosebush(sentences::Command),
+    App(Message),
+}
 
 pub enum Message {
     Joined(usize, String, Link),
@@ -191,7 +199,7 @@ impl Apps {
         let folders = Folders::new(data)?;
         let (sender, receiver) = mpsc::channel();
         let entities = Arc::new(Mutex::new(Vec::new()));
-        let commands = Arc::new(Mutex::new(BTreeMap::new()));
+        let commands = Arc::new(Mutex::new(BTreeMap::from([(ROSEBUSH.to_owned(), commands::sentences([]))])));
         let choices: BTreeMap<String, Choices> = match fs::read(folders.settings()) {
             Ok(contents) => serde_json::from_slice(&contents).unwrap_or_else(|error| {
                 log::error!("Could not read what was decided about the apps: {error}");
@@ -243,11 +251,15 @@ impl Apps {
         self.entities.lock().unwrap().clone()
     }
 
-    /// The message for the app whose voice command this is. `phrase` is the wake word before it, if there was one.
-    pub fn find_command(&self, text: &str, phrase: &str) -> Option<Message> {
-        let (app, command) = sentences::find(self.commands.lock().unwrap().iter(), text, phrase)?;
+    /// Whose voice command this is. `phrase` is the wake word before it, if there was one. With `apps_only`, Rosebush's own do not count.
+    pub fn find_command(&self, text: &str, phrase: &str, apps_only: bool) -> Option<Found> {
+        let (app, command) = sentences::find(self.commands.lock().unwrap().iter().filter(|(app, _)| !apps_only || *app != ROSEBUSH), text, phrase)?;
+        if app == ROSEBUSH {
+            log::info!("The voice command {} is for Rosebush", command.intent);
+            return Some(Found::Rosebush(command));
+        }
         log::info!("The voice command {} is for {app}", command.intent);
-        Some(Message::Spoken(app, command))
+        Some(Found::App(Message::Spoken(app, command)))
     }
 
     /// Ends all programs of the apps.
@@ -517,10 +529,12 @@ impl Host {
                 show_widgets: app.choices.show_widgets,
                 views: app.manifest.views.iter().map(|(name, view)| (name.clone(), rosebush_protocol::apps::SlintView { file: path(id, &view.file), component: view.component.clone() })).collect(),
                 display: app.manifest.display,
+                alarms: app.manifest.alarms,
             })
             .collect();
         list.sort_by_key(|app| app.name.to_lowercase());
         if list != self.shown {
+            self.commands.lock().unwrap().insert(ROSEBUSH.to_owned(), commands::sentences(list.iter().map(|app| (app.id.as_str(), app.name.as_str()))));
             self.shown.clone_from(&list);
             service.show_apps(list);
         }
@@ -822,6 +836,10 @@ impl Host {
                 if qr.len() > MAX_CODE {
                     return Err(format!("A QR code holds {MAX_CODE} bytes at most"));
                 }
+                if alert {
+                    // Nobody should sleep through an alarm because of a "shut up" the evening before.
+                    service.end_silence();
+                }
                 let buttons = if buttons.is_empty() { vec!["OK".into()] } else { buttons.into_iter().take(3).collect() };
                 service.show_dialog(app.to_owned(), DialogRequest { id: self.last_dialog, title, text, buttons, field, time, file, alert, qr });
                 return Ok(None);
@@ -1122,8 +1140,13 @@ fn load(name: &str, file: Option<PathBuf>, limit: u64) -> Result<Vec<u8>, String
     if data.len() as u64 > limit { Err(format!("{name} is too big")) } else { Ok(data) }
 }
 
+/// The address of a sound in which the assistant says this.
+pub fn speech(data: &Path, text: &str) -> Result<String, String> {
+    Access::load(data).ok_or("Home Assistant is not set up")?.speech(text)
+}
+
 /// `None` if the display has no settings yet.
-fn read_format(data: &Path) -> Option<Format> {
+pub fn read_format(data: &Path) -> Option<Format> {
     let settings: Value = serde_json::from_slice(&fs::read(data.join("settings.json")).ok()?).ok()?;
     let is = |name: &str| settings[name].as_bool().unwrap_or_default();
     Some(Format { use_24_hour: is("use_24_hour_mode"), week_starts_on_monday: is("week_starts_on_monday") })

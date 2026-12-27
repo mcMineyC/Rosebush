@@ -133,9 +133,20 @@ fn main() {
     };
     let phase = |wanted: &'static str| until("a phase of the voice", move |ui| ui.global::<Voice>().get_phase() == wanted);
 
+    // Says something that never gets further in Home Assistant than its recognition.
+    let command = |line: &'static str| -> Vec<Step> {
+        vec![
+            act(|ui| ui.global::<Voice>().invoke_tapped()),
+            phase("listening"),
+            expect("a conversation", json!({"event": "start"})),
+            send(line),
+            expect("the request is cancelled", json!({"event": "stop", "aborted": true})),
+            send("end"),
+        ]
+    };
     let disk = data.join("disk");
     std::fs::create_dir(&disk).unwrap();
-    let steps = vec![
+    let mut steps = vec![
         until("the service", |ui| ui.global::<Voice>().get_wake_words().row_count() > 1),
         act(|ui| tap(ui, 731., 45.)),
         act(|ui| assert_eq!(ui.get_page(), 4, "Apps tab")),
@@ -503,6 +514,33 @@ fn main() {
             ui.global::<Setup>().set_open(false);
             ui.global::<Setup>().set_section(7);
         }),
+    ];
+    // By voice. The app answers itself.
+    steps.extend(command("hear Open the plant app."));
+    steps.extend([until("the plant", |ui| ui.get_page() == 4 && ui.global::<Apps>().get_current().id == PLANT), phase("")]);
+    steps.extend(command("hear Set an alarm for 6:45 in the morning, please."));
+    steps.extend([
+        phase("speaking"),
+        until("the new alarm", |_| alarms()[1]["hour"] == 6 && alarms()[1]["minute"] == 45 && alarms()[1]["on"] == true),
+        act(|ui| assert!(ui.global::<Voice>().get_reply().starts_with("Alarm set for 6:45, t"), "{}", ui.global::<Voice>().get_reply())),
+        phase(""),
+    ]);
+    steps.extend(command("hear snooze the alarm"));
+    steps.extend([until("an answer", |ui| ui.global::<Voice>().get_reply() == "No alarm is ringing."), phase("speaking"), phase("")]);
+    steps.extend([ring(), until("the alert", |ui| ui.global::<Apps>().get_dialog().alert), until("its sound", |ui| ui.global::<Player>().get_playing())]);
+    steps.extend(command("hear Snooze my alarm."));
+    steps.extend([
+        until("snoozed", |ui| !ui.global::<Apps>().get_dialog().open && saved()["quiet"].is_null() && alarms()[0]["snooze"].as_f64().is_some_and(|until| until > now() + 300.)),
+        phase("speaking"),
+        phase(""),
+    ]);
+    steps.extend([ring(), until("the alert", |ui| ui.global::<Apps>().get_dialog().alert), until("its sound", |ui| ui.global::<Player>().get_playing())]);
+    steps.extend(command("hear Shut up."));
+    steps.extend([
+        until("off", |ui| !ui.global::<Apps>().get_dialog().open && alarms()[0]["snooze"].is_null() && ui.global::<Player>().get_title() != "Work"),
+        after(500, |ui| assert_eq!(ui.global::<Voice>().get_phase(), "", "nothing to say")),
+    ]);
+    steps.extend(vec![
         act(|ui| ui.global::<Apps>().invoke_command(ALARM.into(), "stop".into())),
         until("its settings go", |ui| !ui.global::<Apps>().get_items().iter().any(|entry| entry.has_settings)),
         act(|ui| ui.global::<Apps>().invoke_command(ALARM.into(), "uninstall".into())),
@@ -559,7 +597,7 @@ fn main() {
         until("moved back", |ui| ui.global::<Setup>().get_data_is_usual()),
         { let data = data.clone(); until("the probe again", move |ui| status(ui, "probe") == "running" && programs(&data.join("rosebush")) == 1) },
         { let (data, disk) = (data.clone(), disk.clone()); act(move |_| assert!(data.join("rosebush/daemon.json").exists() && !disk.join("Rosebush").exists())) },
-    ];
+    ]);
     play(&ui, steps);
     drop(app);
     assert_eq!(programs(&data), 1, "the probe still runs");

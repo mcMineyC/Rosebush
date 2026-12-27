@@ -196,7 +196,8 @@ The whole conversation of the counter, as it goes over the socket (`>` from the 
   "permissions": ["home", "hardware"],
   "widgets": [{ "id": "dimmer", "name": "Dimmer", "size": "medium" }],
   "views": { "dimmer": { "file": "ui/dimmer.slint", "component": "Dimmer" } },
-  "display": { "full-screen": false, "title-bar": true }
+  "display": { "full-screen": false, "title-bar": true },
+  "alarms": false
 }
 ```
 
@@ -213,6 +214,7 @@ The whole conversation of the counter, as it goes over the socket (`>` from the 
 | `widgets` | | `id` like above, but not `main` or `settings`. `size` is `small`, `medium` or `large`. |
 | `views` | | Which views are Slint files: `main` or the id of a widget. All others come from `show`. |
 | `display` | | How `main` is shown. With `"full-screen": true` it fills the screen as soon as someone opens the app. With `"title-bar": false` it also gets the room of the bar with its name. Without this field, neither. See below. |
+| `alarms` | | `true` for an alarm clock. While it runs, it gets [Rosebush's own voice commands](#commands-for-an-alarm-clock) for alarms. |
 
 An app without a title bar shows it for four seconds after it opens, and again when someone touches the upper edge. So the upper 28 pixels of `main` belong to Rosebush:
 put nothing there that someone has to tap. The button in the bar still switches between the page and the whole screen. The sizes of `main` are
@@ -913,10 +915,24 @@ def said(event):
         app.speak(f"Added {event['slots']['item']}.")
 ```
 
-- If several sentences fit, the one with the fewest words in `*` wins, then the one with the fewest stripped words, then the app whose `id` comes first in the alphabet.
-- "Next" and "previous" skip the track first, if there is one.
+- If several sentences fit, the one with the fewest words in `*` wins, then the one with the fewest stripped words, then Rosebush itself, then the app whose `id` comes first in the alphabet.
+- Rosebush has sentences of its own, such as "next" and "open the lamp app". They are in `daemon/src/commands.ini`, in this same syntax, with `strip` on.
 - A sentence needs at least one word that has to be said. Keep it specific all the same: `turn *{what} on` takes the lights away from Home Assistant.
 - The sentences are gone when the last connection of the app ends. Then Home Assistant gets them again.
+
+### Commands for an alarm clock
+
+An app with `"alarms": true` in its manifest gets these from Rosebush, as a `voice-command` like any other. It needs no sentences and no permission `voice-commands` for them.
+
+| `intent` | Someone said | `slots` |
+| --- | --- | --- |
+| `SetAlarm` | "Set an alarm for 7:30", "… for 10 minutes" | `hour` from 0 to 23, and `minute` |
+| `StopAlarm` | "Stop the alarm", or "shut up" while it rings | |
+| `SnoozeAlarm` | "Snooze the alarm" | |
+
+- Rosebush takes the alarm to be ringing for as long as the app shows a `dialog` with `alert`. That also ends the silence after "shut up".
+- The app answers, for example with `speak`, because only it knows whether that worked.
+- If several such apps run, the first by name gets the commands. Without any, they go to Home Assistant.
 
 ## Hardware
 

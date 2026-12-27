@@ -27,7 +27,7 @@ const TITLE_BAR: f32 = 56.;
 const FULL_SCREEN_TITLE_BAR: f32 = 64.;
 /// Where the display can return to by itself, besides apps, in the order of the pages.
 const PAGES: [(&str, &str); 4] = [("for-you", "For you"), ("today", "Today"), ("media", "Media"), ("home-control", "Home control")];
-const APPS_PAGE: i32 = 4;
+pub const APPS_PAGE: i32 = 4;
 const PAGE_PADDING: f32 = 24.;
 /// Below the heading, as in `AppOwnSettings`.
 const SETTINGS: (f32, f32) = (590., 472.);
@@ -381,7 +381,8 @@ impl Apps {
 
     // What someone does
 
-    fn open(self: &Rc<Self>, app: &str) {
+    /// Without an app, the icons of all.
+    pub fn open(self: &Rc<Self>, app: &str) {
         self.screen(|screen| {
             let entry = screen.get_items().iter().find(|entry| entry.id == app);
             screen.set_full_screen(entry.as_ref().is_some_and(|entry| entry.full_screen));
