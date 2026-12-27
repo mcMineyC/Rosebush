@@ -5,7 +5,8 @@ set -eu
 cd "$(dirname "$0")/.."
 [ $# -gt 0 ] || set -- aarch64-apple-darwin x86_64-apple-darwin
 export MACOSX_DEPLOYMENT_TARGET=11.0
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# Apple wants numbers only.
+version=$(packaging/version.sh | sed 's/[^0-9.].*//')
 app=dist/Rosebush.app
 rm -rf "$app" dist/Rosebush-macos.zip
 # src/main.rs looks for the service in libexec.

@@ -46,7 +46,7 @@ done
 javac --release 11 -Xlint:-options -cp "$platform" -d "$work/classes" android/java/dev/rosebush/app/*.java
 "$tools/d8" --release --min-api $api --lib "$platform" --output "$work" "$work"/classes/dev/rosebush/app/*.class
 "$tools/aapt2" compile --dir android/res -o "$work/res.zip"
-"$tools/aapt2" link -I "$platform" --manifest android/AndroidManifest.xml -o "$work/unsigned.apk" "$work/res.zip"
+"$tools/aapt2" link -I "$platform" --manifest android/AndroidManifest.xml --replace-version --version-name "$(packaging/version.sh)" -o "$work/unsigned.apk" "$work/res.zip"
 # Uncompressed libraries load straight from the package.
 (cd "$work" && zip -q unsigned.apk classes.dex && zip -q -0 -r unsigned.apk lib)
 "$tools/zipalign" -f -P 16 4 "$work/unsigned.apk" "$work/aligned.apk"

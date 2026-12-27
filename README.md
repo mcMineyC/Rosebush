@@ -7,8 +7,8 @@ Built with [Slint](https://slint.dev) and its [Material 3 components](https://ma
 
 ## Install it
 
-Every push to `main` builds these, under [Actions](https://github.com/mcMineyC/Rosebush/actions/workflows/build.yml), Artifacts. A tag such as `v0.1.0`, the
-version in `Cargo.toml`, makes a [release](https://github.com/mcMineyC/Rosebush/releases) of them.
+Every push to `main` builds these, under [Actions](https://github.com/mcMineyC/Rosebush/actions/workflows/build.yml), Artifacts. A tag such as `v0.1.0`
+makes a [release](https://github.com/mcMineyC/Rosebush/releases) of them, with that version.
 
 | File | For |
 |---|---|

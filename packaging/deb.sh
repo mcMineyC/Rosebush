@@ -35,7 +35,7 @@ Maintainer: mcMineyC <mcMineyC@users.noreply.github.com>
 Section: misc
 Priority: optional
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
-Depends: $libraries, adduser, libegl1, libgles2, libgl1-mesa-dri, xkb-data, python3, ffmpeg
+Depends: $libraries, adduser, systemd, libegl1, libgles2, libgl1-mesa-dri, xkb-data, python3, ffmpeg
 Homepage: https://github.com/mcMineyC/Rosebush
 Description: Smart display for Home Assistant
  Rosebush turns a Raspberry Pi with a touch screen into a smart display with
